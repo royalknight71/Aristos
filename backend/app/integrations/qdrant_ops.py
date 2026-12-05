@@ -1,0 +1,195 @@
+﻿"""Qdrant integration helpers.
+
+Provides collection schema validation, race-safe lazy collection creation, and
+confirmed point upserts used by the ingestion consent endpoint.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+import httpx
+from qdrant_client import QdrantClient
+from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
+from qdrant_client.models import (
+    Distance,
+    FieldCondition,
+    Filter,
+    FilterSelector,
+    MatchValue,
+    PointStruct,
+    UpdateStatus,
+    VectorParams,
+)
+
+from app.core.config import Settings
+
+
+class QdrantIntegrationError(RuntimeError):
+    """Safe domain error for Qdrant availability, schema, or upsert failures."""
+
+
+def _is_cosine_distance(distance: object) -> bool:
+    if distance == Distance.COSINE:
+        return True
+    if isinstance(distance, str):
+        return distance.lower() == "cosine"
+    return False
+
+
+def _validate_collection_schema(client: QdrantClient, settings: Settings) -> None:
+    try:
+        info = client.get_collection(settings.qdrant_collection)
+    except (
+        UnexpectedResponse,
+        ResponseHandlingException,
+        httpx.HTTPError,
+        OSError,
+        RuntimeError,
+        TimeoutError,
+        ValueError,
+    ) as exc:
+        raise QdrantIntegrationError("Failed to inspect vector store collection") from exc
+
+    config = getattr(info, "config", None)
+    params = getattr(config, "params", None)
+    vectors = getattr(params, "vectors", None)
+
+    if vectors is None or isinstance(vectors, Mapping):
+        raise QdrantIntegrationError(
+            f"Qdrant collection '{settings.qdrant_collection}' has an incompatible vector configuration"
+        )
+
+    size = getattr(vectors, "size", None)
+    distance = getattr(vectors, "distance", None)
+    if size != settings.embedding_dim or not _is_cosine_distance(distance):
+        raise QdrantIntegrationError(
+            f"Qdrant collection '{settings.qdrant_collection}' has incompatible dimensions or distance metric"
+        )
+
+
+def ensure_collection(client: QdrantClient, settings: Settings) -> None:
+    """Ensure the configured Qdrant collection exists with matching dimensions and Cosine distance.
+
+    Never deletes or recreates an existing collection. Fails safely if the existing
+    collection configuration is incompatible.
+    """
+    collection_name = settings.qdrant_collection
+    try:
+        exists = client.collection_exists(collection_name)
+    except (
+        UnexpectedResponse,
+        ResponseHandlingException,
+        httpx.HTTPError,
+        OSError,
+        RuntimeError,
+        TimeoutError,
+        ValueError,
+    ) as exc:
+        raise QdrantIntegrationError("Vector store is unavailable") from exc
+
+    if exists:
+        _validate_collection_schema(client, settings)
+        return
+
+    try:
+        client.create_collection(
+            collection_name=collection_name,
+            vectors_config=VectorParams(
+                size=settings.embedding_dim,
+                distance=Distance.COSINE,
+            ),
+        )
+    except UnexpectedResponse as exc:
+        if exc.status_code != 409:
+            raise QdrantIntegrationError("Failed to create vector store collection") from exc
+        _validate_collection_schema(client, settings)
+    except ValueError as exc:
+        if "already exists" not in str(exc).lower():
+            raise QdrantIntegrationError("Failed to create vector store collection") from exc
+        _validate_collection_schema(client, settings)
+    except (
+        ResponseHandlingException,
+        httpx.HTTPError,
+        OSError,
+        RuntimeError,
+        TimeoutError,
+    ) as exc:
+        raise QdrantIntegrationError("Failed to create vector store collection") from exc
+
+
+def delete_document_points(
+    client: QdrantClient,
+    settings: Settings,
+    document_id: str,
+) -> None:
+    """Delete all Qdrant points matching ``document_id`` and wait for completion."""
+    if not document_id:
+        raise ValueError("document_id must not be empty")
+
+    selector = FilterSelector(
+        filter=Filter(
+            must=[
+                FieldCondition(
+                    key="document_id",
+                    match=MatchValue(value=document_id),
+                )
+            ]
+        )
+    )
+    try:
+        result = client.delete(
+            collection_name=settings.qdrant_collection,
+            points_selector=selector,
+            wait=True,
+        )
+    except (
+        UnexpectedResponse,
+        ResponseHandlingException,
+        httpx.HTTPError,
+        OSError,
+        RuntimeError,
+        TimeoutError,
+        ValueError,
+    ) as exc:
+        raise QdrantIntegrationError("Vector store cleanup failed") from exc
+
+    delete_status = getattr(result, "status", None)
+    if isinstance(delete_status, UpdateStatus) and delete_status != UpdateStatus.COMPLETED:
+        raise QdrantIntegrationError("Vector store cleanup did not complete")
+
+
+def upsert_points(
+    client: QdrantClient,
+    settings: Settings,
+    points: list[tuple[str, list[float], dict[str, Any]]],
+) -> None:
+    """Upsert points into Qdrant with ``wait=True`` and verify completion."""
+    if not points:
+        return
+
+    point_structs = [
+        PointStruct(id=pid, vector=vec, payload=payload)
+        for pid, vec, payload in points
+    ]
+    try:
+        result = client.upsert(
+            collection_name=settings.qdrant_collection,
+            points=point_structs,
+            wait=True,
+        )
+    except (
+        UnexpectedResponse,
+        ResponseHandlingException,
+        httpx.HTTPError,
+        OSError,
+        RuntimeError,
+        TimeoutError,
+        ValueError,
+    ) as exc:
+        raise QdrantIntegrationError("Vector store upsert failed") from exc
+
+    update_status = getattr(result, "status", None)
+    if isinstance(update_status, UpdateStatus) and update_status != UpdateStatus.COMPLETED:
+        raise QdrantIntegrationError("Vector store upsert did not complete")

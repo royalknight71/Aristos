@@ -11,12 +11,15 @@ dependencies = [
     "uvicorn>=0.40,<1.0",
     "pymupdf>=1.24,<2.0",
     "python-multipart>=0.0.33",
+    "openai>=1.0,<2.0",
+    "tiktoken>=0.14.0",
 ]
 
 [dependency-groups]
 dev = [
     "httpx2>=2.13,<3.0",
     "pytest>=9.0,<10.0",
+    "ruff>=0.17.4",
 ]
 
 [tool.pytest.ini_options]

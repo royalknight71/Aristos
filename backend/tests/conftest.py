@@ -1,6 +1,8 @@
+
 import pytest
-from pathlib import Path
-from app.core.config import Settings, get_settings
+
+from app.core.config import get_settings
+
 
 @pytest.fixture
 def overridden_settings(tmp_path, monkeypatch):

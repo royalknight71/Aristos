@@ -1,20 +1,29 @@
-import uuid
 import logging
+import sqlite3
+import uuid
 from pathlib import Path
-from fastapi import UploadFile, HTTPException, status
+
+from fastapi import HTTPException, UploadFile, status
+
 from app.core.config import Settings, get_settings
-from app.storage.file_store import store_file, delete_file
+from app.ingestion.extractor import extract_document
+from app.ingestion.tokenizer import validate_token_limit
 from app.storage.database import SQLiteDatabase
-from app.ingestion.extractor import extract_text
+from app.storage.file_store import delete_file, resolve_storage_path, store_file
 
 logger = logging.getLogger(__name__)
 
 
-def _validate_extension(filename: str) -> str:
-    """Return the lower‑cased extension after ensuring it is allowed.
+def _validate_extension(filename: str | None) -> str:
+    """Return the lower-cased extension after ensuring it is allowed.
 
     Allowed extensions are .pdf, .txt, .md. Raises ``HTTPException`` with 400 if not.
     """
+    if not filename:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Filename is required.",
+        )
     ext = Path(filename).suffix.lower()
     if ext not in {".pdf", ".txt", ".md"}:
         raise HTTPException(
@@ -24,78 +33,106 @@ def _validate_extension(filename: str) -> str:
     return ext
 
 
-def ingest_document(upload_file: UploadFile) -> dict:
-    """Full ingestion pipeline.
+def ingest_document(
+    upload_file: UploadFile,
+    *,
+    settings: Settings | None = None,
+    database: SQLiteDatabase | None = None,
+) -> dict[str, str]:
+    """Run synchronous upload ingestion up to extraction and awaiting_consent.
 
-    Returns a dict with ``id``, ``original_filename`` and ``status``.
-    All exceptions are translated to safe HTTP responses; unexpected errors are
-    returned as 500.
+    Returns a dict with ``id``, ``original_filename``, and ``status``.
+    Embedding is deferred until explicit consent is granted.
     """
-    settings: Settings = get_settings()
+    active_settings = settings or get_settings()
 
     # 1. Validate extension early (before any storage).
     _ = _validate_extension(upload_file.filename)
 
     # 2. Generate a UUID for the document.
     document_id = str(uuid.uuid4())
-    original_filename = upload_file.filename
+    original_filename = upload_file.filename or f"{document_id}"
     try:
         # 3. Store the file.
-        storage_key = store_file(upload_file, document_id=document_id)
+        storage_key = store_file(
+            upload_file,
+            document_id=document_id,
+            settings=active_settings,
+        )
     except ValueError as exc:
-        # Size limit exceeded or other validation error.
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
-    except Exception as exc:  # pragma: no cover
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+    except OSError as exc:  # pragma: no cover
         logger.exception("Unexpected error during file storage")
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="File storage failed")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="File storage failed",
+        ) from exc
 
-    # 4. Insert metadata with processing status.
-    db_path = settings.database_path
-    database = SQLiteDatabase(db_path)
+    # 4. Insert metadata with initial processing status.
+    active_db = database or SQLiteDatabase(active_settings.database_path)
     try:
-        database.initialize()
-        database.insert_document(
+        active_db.initialize()
+        active_db.insert_document(
             document_id=document_id,
             original_filename=original_filename,
             storage_key=storage_key,
             status="processing",
         )
-    except Exception as exc:  # pragma: no cover
-        # Cleanup the stored file because we have no DB row.
+    except (sqlite3.Error, RuntimeError, ValueError, OSError) as exc:  # pragma: no cover
+        logger.exception("Database insert failed after storing file")
         try:
-            delete_file(storage_key)
-        finally:
-            logger.exception("Database insert failed after storing file")
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Database error")
+            delete_file(storage_key, settings=active_settings)
+        except OSError:
+            logger.exception("Failed to remove stored file after DB insert error")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Database error",
+        ) from exc
 
-    # 5. Extract and validate text.
+    # 5. Extract and validate text & token limit.
     try:
-        # Resolve absolute path for extraction.
-        file_path = Path(settings.upload_dir) / storage_key
-        _mime, _text = extract_text(file_path)
+        file_path = resolve_storage_path(storage_key, settings=active_settings)
+        extracted = extract_document(file_path, settings=active_settings)
+        validate_token_limit(
+            extracted.pages,
+            max_tokens=active_settings.max_normalized_text_tokens,
+            encoding_name=active_settings.tokenizer_encoding,
+        )
     except ValueError as exc:
-        # Extraction/validation failure – mark failed and attempt cleanup.
         try:
-            database.update_document_status(document_id, "failed")
+            active_db.update_document_status(document_id, "failed")
         finally:
             try:
-                delete_file(storage_key)
-            except Exception as cleanup_exc:  # pragma: no cover
+                delete_file(storage_key, settings=active_settings)
+            except OSError:
                 logger.exception("Cleanup of source file failed after extraction error")
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc))
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
     except Exception as exc:  # pragma: no cover
         logger.exception("Unexpected extraction error")
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Extraction failed")
+        try:
+            active_db.update_document_status(document_id, "failed")
+        except (sqlite3.Error, ValueError):
+            logger.exception("Failed to mark document as failed after extraction error")
+        try:
+            delete_file(storage_key, settings=active_settings)
+        except OSError:
+            logger.exception("Cleanup of source file failed after unexpected extraction error")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Extraction failed",
+        ) from exc
 
-    # 6. Update status to ready.
-    try:
-        database.update_document_status(document_id, "ready")
-    except Exception as exc:  # pragma: no cover
-        logger.exception("Failed to update status to ready")
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Status update failed")
+    # 6. Update status to awaiting_consent.
+    active_db.update_document_status(document_id, "awaiting_consent")
 
     return {
         "id": document_id,
         "original_filename": original_filename,
-        "status": "ready",
+        "status": "awaiting_consent",
     }

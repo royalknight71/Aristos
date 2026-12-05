@@ -83,3 +83,150 @@ def test_storage_key_rejects_absolute_paths(tmp_path) -> None:
         assert str(error) == "storage_key must be a relative path"
     else:
         raise AssertionError("absolute storage keys must be rejected")
+
+
+def test_foreign_keys_enforced_on_every_connection(tmp_path) -> None:
+    import pytest
+
+    database = SQLiteDatabase(tmp_path / "aristos.sqlite")
+    database.initialize()
+
+    status = database.get_foreign_key_status()
+    assert status["consents_has_fk"] is True
+    assert status["chunks_has_fk"] is True
+
+    with database._connection() as connection:
+        fk_enabled = connection.execute("PRAGMA foreign_keys").fetchone()[0]
+        assert fk_enabled == 1
+
+    with pytest.raises(sqlite3.IntegrityError):
+        database.insert_chunk(
+            id="chunk-orphan",
+            document_id="missing-doc",
+            chunk_index=0,
+            chunk_id="missing-doc_c0",
+            page_refs="[]",
+        )
+
+
+def test_legacy_tables_without_foreign_keys_and_no_orphans_migrate_idempotently(
+    tmp_path,
+) -> None:
+    database_path = tmp_path / "legacy_clean.sqlite"
+    with sqlite3.connect(database_path) as conn:
+        conn.execute(
+            """
+            CREATE TABLE documents (
+                id TEXT PRIMARY KEY,
+                original_filename TEXT NOT NULL,
+                storage_key TEXT NOT NULL,
+                status TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE consents (
+                document_id TEXT PRIMARY KEY,
+                granted BOOLEAN NOT NULL,
+                granted_at TIMESTAMP NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE chunks (
+                id TEXT PRIMARY KEY,
+                document_id TEXT NOT NULL,
+                chunk_index INTEGER NOT NULL,
+                chunk_id TEXT NOT NULL,
+                page_refs TEXT
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO documents VALUES ('doc-1', 'spec.md', 'doc-1.md', 'ready')"
+        )
+        conn.execute(
+            "INSERT INTO consents VALUES ('doc-1', 1, '2026-11-06 09:51:29')"
+        )
+        conn.execute(
+            "INSERT INTO chunks VALUES ('pt-1', 'doc-1', 0, 'doc-1_c0', '[]')"
+        )
+
+    database = SQLiteDatabase(database_path)
+    database.initialize()
+    database.initialize()  # Idempotent
+
+    status = database.get_foreign_key_status()
+    assert status["consents_has_fk"] is True
+    assert status["chunks_has_fk"] is True
+    assert status["orphan_consent_ids"] == []
+    assert status["orphan_chunk_ids"] == []
+
+    # Valid records are preserved
+    assert database.get_document("doc-1") == {
+        "id": "doc-1",
+        "original_filename": "spec.md",
+        "storage_key": "doc-1.md",
+        "status": "ready",
+    }
+    assert database.get_consent("doc-1") is True
+    assert len(database.get_chunks("doc-1")) == 1
+
+
+def test_legacy_tables_with_orphan_consent_preserve_data_and_report_blocker(
+    tmp_path,
+) -> None:
+    database_path = tmp_path / "legacy_orphan.sqlite"
+    with sqlite3.connect(database_path) as conn:
+        conn.execute(
+            """
+            CREATE TABLE documents (
+                id TEXT PRIMARY KEY,
+                original_filename TEXT NOT NULL,
+                storage_key TEXT NOT NULL,
+                status TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE consents (
+                document_id TEXT PRIMARY KEY,
+                granted BOOLEAN NOT NULL,
+                granted_at TIMESTAMP NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE chunks (
+                id TEXT PRIMARY KEY,
+                document_id TEXT NOT NULL,
+                chunk_index INTEGER NOT NULL,
+                chunk_id TEXT NOT NULL,
+                page_refs TEXT
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO documents VALUES ('doc-1', 'spec.md', 'doc-1.md', 'ready')"
+        )
+        conn.execute(
+            "INSERT INTO consents VALUES ('doc-1', 1, '2026-11-06 09:51:29')"
+        )
+        conn.execute(
+            "INSERT INTO consents VALUES ('orphan-id', 1, '2026-11-06 09:51:29')"
+        )
+
+    database = SQLiteDatabase(database_path)
+    database.initialize()
+
+    status = database.get_foreign_key_status()
+    assert status["consents_has_fk"] is False
+    assert status["chunks_has_fk"] is True
+    assert status["orphan_consent_ids"] == ["orphan-id"]
+    # Neither valid records nor pre-existing orphan records are silently deleted
+    assert database.get_consent("doc-1") is True
+    assert database.get_consent("orphan-id") is True
