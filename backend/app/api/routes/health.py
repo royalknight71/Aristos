@@ -1,5 +1,7 @@
+import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
+from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
 router = APIRouter()
 
@@ -15,7 +17,15 @@ def qdrant_health_check(request: Request) -> dict[str, str] | JSONResponse:
     """Report whether the configured Qdrant service is reachable."""
     try:
         request.app.state.qdrant_client.get_collections()
-    except Exception:
+    except (
+        OSError,
+        RuntimeError,
+        ValueError,
+        TimeoutError,
+        httpx.HTTPError,
+        UnexpectedResponse,
+        ResponseHandlingException,
+    ):
         return JSONResponse(status_code=503, content={"status": "unavailable"})
 
     return {"status": "ok"}

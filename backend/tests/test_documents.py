@@ -1,15 +1,18 @@
-import io
-import os
-import uuid
 from pathlib import Path
 
 import fitz  # PyMuPDF
 import pytest
 from fastapi.testclient import TestClient
 
-from app.main import app
-from app.core.config import Settings, get_settings
-from app.storage.file_store import resolve_storage_path, delete_file
+from app.core.config import get_settings
+from app.main import create_app
+from app.storage.file_store import resolve_storage_path
+
+
+class _StubQdrantClient:
+    def close(self) -> None:
+        pass
+
 
 # Helper to create a temporary PDF with a given number of pages and optional text per page
 def create_pdf(path: Path, pages: int, text_per_page: str = "Hello") -> None:
@@ -19,6 +22,7 @@ def create_pdf(path: Path, pages: int, text_per_page: str = "Hello") -> None:
         page.insert_text((72, 72), text_per_page)
     doc.save(str(path))
     doc.close()
+
 
 @pytest.fixture
 def overridden_settings(tmp_path, monkeypatch):
@@ -38,8 +42,11 @@ def overridden_settings(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def client(overridden_settings):
-    return TestClient(app)
+def client(overridden_settings, monkeypatch):
+    monkeypatch.setattr("app.main.create_qdrant_client", lambda _settings: _StubQdrantClient())
+    test_app = create_app(overridden_settings)
+    with TestClient(test_app) as test_client:
+        yield test_client
 
 def test_txt_upload_success(client, tmp_path):
     content = b"Sample text content for testing."
@@ -50,9 +57,8 @@ def test_txt_upload_success(client, tmp_path):
     assert response.status_code == 200
     data = response.json()
     assert data["original_filename"] == "sample.txt"
-    assert data["status"] == "ready"
+    assert data["status"] == "awaiting_consent"
     # Verify file exists in upload directory
-    settings = get_settings()
     stored_path = resolve_storage_path(data["id"] + ".txt")
     assert stored_path.is_file()
 
@@ -65,7 +71,7 @@ def test_md_upload_success(client, tmp_path):
     assert response.status_code == 200
     data = response.json()
     assert data["original_filename"] == "doc.md"
-    assert data["status"] == "ready"
+    assert data["status"] == "awaiting_consent"
 
 def test_pdf_upload_success(client, tmp_path):
     pdf_path = tmp_path / "sample.pdf"
@@ -75,7 +81,7 @@ def test_pdf_upload_success(client, tmp_path):
     assert response.status_code == 200
     data = response.json()
     assert data["original_filename"] == "sample.pdf"
-    assert data["status"] == "ready"
+    assert data["status"] == "awaiting_consent"
 
 def test_unsupported_extension(client, tmp_path):
     file_path = tmp_path / "image.jpg"
@@ -151,10 +157,10 @@ def test_database_insert_failure_cleanup(client, tmp_path, monkeypatch):
     # Restore original method
     monkeypatch.setattr(SQLiteDatabase, "insert_document", original_insert)
 
-def test_path_traversal_rejection(monkeypatch, tmp_path):
+def test_path_traversal_rejection(overridden_settings):
     # Directly test file_store resolution with a traversal key
     from app.storage.file_store import resolve_storage_path
-    settings = get_settings()
+
     # Provide a malicious storage key
     with pytest.raises(ValueError):
         resolve_storage_path("../outside.txt")

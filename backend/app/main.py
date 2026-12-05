@@ -17,6 +17,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             database = SQLiteDatabase(app_settings.database_path)
             database.initialize()
+            # Single-process MVP startup recovery: clear any interrupted embedding claims.
+            database.recover_interrupted_embeddings()
+            database.migrate_legacy_unindexed_documents()
+            application.state.settings = app_settings
             application.state.qdrant_client = qdrant_client
             application.state.database = database
             yield
