@@ -53,10 +53,10 @@ def test_ready_status_failure_cleanup(
         failing_update,
     )
 
-    # Mock OpenAI embeddings
+    # Mock Gemini embeddings
     monkeypatch.setattr(
         "app.api.routes.documents.embed_texts",
-        lambda texts, *, settings=None: [
+        lambda texts, *, settings=None, title=None: [
             [0.0] * overridden_settings.embedding_dim
             for _ in texts
         ],

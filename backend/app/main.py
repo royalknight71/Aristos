@@ -19,7 +19,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             database.initialize()
             # Single-process MVP startup recovery: clear any interrupted embedding claims.
             database.recover_interrupted_embeddings()
-            database.migrate_legacy_unindexed_documents()
+            database.migrate_legacy_unindexed_documents(
+                expected_provider=app_settings.embedding_provider,
+                expected_embedding_identity=app_settings.embedding_identity,
+            )
             application.state.settings = app_settings
             application.state.qdrant_client = qdrant_client
             application.state.database = database
@@ -30,7 +33,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application = FastAPI(title=app_settings.app_name, lifespan=lifespan)
     application.include_router(health_router)
     from app.api.routes.documents import router as documents_router
+    from app.api.routes.retrieval import router as retrieval_router
+
     application.include_router(documents_router)
+    application.include_router(retrieval_router)
 
     return application
 

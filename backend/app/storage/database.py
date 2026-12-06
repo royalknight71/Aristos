@@ -1,7 +1,9 @@
+import json
 import logging
 import sqlite3
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
@@ -23,9 +25,95 @@ CREATE TABLE IF NOT EXISTS {table_name} (
     chunk_index INTEGER NOT NULL,
     chunk_id TEXT NOT NULL,
     page_refs TEXT,
+    embedding_identity TEXT,
     FOREIGN KEY (document_id) REFERENCES documents(id)
 )
 """
+
+_PROVIDER_CONSENTS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS {table_name} (
+    document_id TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    granted BOOLEAN NOT NULL,
+    granted_at TIMESTAMP NOT NULL,
+    PRIMARY KEY (document_id, provider),
+    FOREIGN KEY (document_id) REFERENCES documents(id)
+)
+"""
+
+
+@dataclass(frozen=True)
+class IndexedChunkMetadata:
+    """Authoritative SQLite metadata for an eligible indexed chunk."""
+
+    point_id: str
+    document_id: str
+    chunk_index: int
+    chunk_id: str
+    original_filename: str
+    page_refs: tuple[int, ...]
+    embedding_identity: str
+
+
+def _parse_page_refs(raw_value: object) -> tuple[int, ...] | None:
+    if not isinstance(raw_value, str):
+        return None
+    try:
+        parsed = json.loads(raw_value)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if not isinstance(parsed, list):
+        return None
+    validated: list[int] = []
+    for item in parsed:
+        if isinstance(item, bool) or not isinstance(item, int) or item < 1:
+            return None
+        validated.append(item)
+    return tuple(validated)
+
+
+def _validate_indexed_chunk_row(
+    row: sqlite3.Row,
+    *,
+    expected_embedding_identity: str,
+) -> IndexedChunkMetadata | None:
+    point_id = row["point_id"]
+    document_id = row["document_id"]
+    chunk_index = row["chunk_index"]
+    chunk_id = row["chunk_id"]
+    original_filename = row["original_filename"]
+    embedding_identity = row["embedding_identity"]
+
+    if not isinstance(point_id, str) or not point_id:
+        return None
+    if not isinstance(document_id, str) or not document_id:
+        return None
+    if not isinstance(original_filename, str) or not original_filename:
+        return None
+    if isinstance(chunk_index, bool) or not isinstance(chunk_index, int) or chunk_index < 0:
+        return None
+    if not isinstance(chunk_id, str) or chunk_id != f"{document_id}_c{chunk_index}":
+        return None
+    if (
+        not isinstance(embedding_identity, str)
+        or not embedding_identity
+        or embedding_identity != expected_embedding_identity
+    ):
+        return None
+
+    page_refs = _parse_page_refs(row["page_refs"])
+    if page_refs is None:
+        return None
+
+    return IndexedChunkMetadata(
+        point_id=point_id,
+        document_id=document_id,
+        chunk_index=chunk_index,
+        chunk_id=chunk_id,
+        original_filename=original_filename,
+        page_refs=page_refs,
+        embedding_identity=embedding_identity,
+    )
 
 
 class SQLiteDatabase:
@@ -50,8 +138,12 @@ class SQLiteDatabase:
             )
             connection.execute(_CONSENTS_TABLE_SQL.format(table_name="consents"))
             connection.execute(_CHUNKS_TABLE_SQL.format(table_name="chunks"))
+            connection.execute(
+                _PROVIDER_CONSENTS_TABLE_SQL.format(table_name="provider_consents")
+            )
 
         self._ensure_foreign_keys()
+        self._ensure_chunks_embedding_identity_column()
 
     def _table_has_documents_fk(self, connection: sqlite3.Connection, table_name: str) -> bool:
         rows = connection.execute(f"PRAGMA foreign_key_list({table_name})").fetchall()
@@ -80,9 +172,22 @@ class SQLiteDatabase:
             return {
                 "consents_has_fk": self._table_has_documents_fk(connection, "consents"),
                 "chunks_has_fk": self._table_has_documents_fk(connection, "chunks"),
+                "provider_consents_has_fk": self._table_has_documents_fk(
+                    connection, "provider_consents"
+                ),
                 "orphan_consent_ids": self._find_orphan_document_ids(connection, "consents"),
                 "orphan_chunk_ids": self._find_orphan_document_ids(connection, "chunks"),
             }
+
+    def _ensure_chunks_embedding_identity_column(self) -> None:
+        """Add nullable embedding_identity column to legacy chunks tables without data loss."""
+        with self._connection() as connection:
+            columns = connection.execute("PRAGMA table_info(chunks)").fetchall()
+            column_names = {col["name"] for col in columns}
+            if "embedding_identity" not in column_names:
+                connection.execute(
+                    "ALTER TABLE chunks ADD COLUMN embedding_identity TEXT"
+                )
 
     def _ensure_foreign_keys(self) -> None:
         """Migrate legacy consents/chunks tables to enforce FKs when no orphans exist."""
@@ -168,7 +273,13 @@ class SQLiteDatabase:
 
         return dict(row) if row is not None else None
 
-    def upsert_consent(self, document_id: str, granted: bool) -> None:
+    def upsert_consent(
+        self,
+        document_id: str,
+        granted: bool,
+        *,
+        provider: str | None = None,
+    ) -> None:
         """Insert or update consent without overwriting granted consent with False."""
         with self._connection() as connection:
             doc = connection.execute(
@@ -177,6 +288,32 @@ class SQLiteDatabase:
             ).fetchone()
             if doc is None:
                 raise ValueError(f"Document {document_id} not found for consent")
+
+            if provider is not None:
+                existing = connection.execute(
+                    """
+                    SELECT granted FROM provider_consents
+                    WHERE document_id = ? AND provider = ?
+                    """,
+                    (document_id, provider),
+                ).fetchone()
+                if existing is not None and bool(existing["granted"]) and not granted:
+                    raise ValueError(
+                        "Previously granted consent cannot be overwritten with False"
+                    )
+
+                connection.execute(
+                    """
+                    INSERT INTO provider_consents (document_id, provider, granted, granted_at)
+                    VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+                    ON CONFLICT(document_id, provider) DO UPDATE
+                    SET granted = excluded.granted,
+                        granted_at = CURRENT_TIMESTAMP
+                    WHERE provider_consents.granted = 0 OR excluded.granted = 1
+                    """,
+                    (document_id, provider, granted),
+                )
+                return
 
             existing = connection.execute(
                 "SELECT granted FROM consents WHERE document_id = ?",
@@ -197,15 +334,29 @@ class SQLiteDatabase:
                 (document_id, granted),
             )
 
-    def get_consent(self, document_id: str) -> bool | None:
-        """Return True/False if consent exists, otherwise None."""
+    def get_consent(
+        self,
+        document_id: str,
+        *,
+        provider: str | None = None,
+    ) -> bool | None:
+        """Return True/False if consent exists (optionally scoped by provider), else None."""
         with self._connection() as connection:
-            row = connection.execute(
-                """
-                SELECT granted FROM consents WHERE document_id = ?
-                """,
-                (document_id,),
-            ).fetchone()
+            if provider is not None:
+                row = connection.execute(
+                    """
+                    SELECT granted FROM provider_consents
+                    WHERE document_id = ? AND provider = ?
+                    """,
+                    (document_id, provider),
+                ).fetchone()
+            else:
+                row = connection.execute(
+                    """
+                    SELECT granted FROM consents WHERE document_id = ?
+                    """,
+                    (document_id,),
+                ).fetchone()
             return bool(row["granted"]) if row is not None else None
 
     def insert_chunk(
@@ -216,18 +367,27 @@ class SQLiteDatabase:
         chunk_index: int,
         chunk_id: str,
         page_refs: str | None,
+        embedding_identity: str | None = None,
     ) -> None:
         """Persist chunk metadata (no raw text)."""
         with self._connection() as connection:
             connection.execute(
                 """
-                INSERT OR REPLACE INTO chunks (id, document_id, chunk_index, chunk_id, page_refs)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT OR REPLACE INTO chunks (
+                    id, document_id, chunk_index, chunk_id, page_refs, embedding_identity
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (id, document_id, chunk_index, chunk_id, page_refs),
+                (id, document_id, chunk_index, chunk_id, page_refs, embedding_identity),
             )
 
-    def replace_chunks(self, document_id: str, chunks: Sequence[dict[str, Any]]) -> None:
+    def replace_chunks(
+        self,
+        document_id: str,
+        chunks: Sequence[dict[str, Any]],
+        *,
+        embedding_identity: str | None = None,
+    ) -> None:
         """Atomically replace all chunk metadata rows for a document."""
         with self._connection() as connection:
             doc = connection.execute(
@@ -240,8 +400,10 @@ class SQLiteDatabase:
             connection.execute("DELETE FROM chunks WHERE document_id = ?", (document_id,))
             connection.executemany(
                 """
-                INSERT INTO chunks (id, document_id, chunk_index, chunk_id, page_refs)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO chunks (
+                    id, document_id, chunk_index, chunk_id, page_refs, embedding_identity
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
                 [
                     (
@@ -250,6 +412,7 @@ class SQLiteDatabase:
                         chunk["chunk_index"],
                         chunk["chunk_id"],
                         chunk["page_refs"],
+                        chunk.get("embedding_identity", embedding_identity),
                     )
                     for chunk in chunks
                 ],
@@ -260,7 +423,7 @@ class SQLiteDatabase:
         with self._connection() as connection:
             rows = connection.execute(
                 """
-                SELECT id, document_id, chunk_index, chunk_id, page_refs
+                SELECT id, document_id, chunk_index, chunk_id, page_refs, embedding_identity
                 FROM chunks
                 WHERE document_id = ?
                 ORDER BY chunk_index ASC
@@ -285,8 +448,14 @@ class SQLiteDatabase:
             )
             return cursor.rowcount == 1
 
-    def claim_for_embedding(self, document_id: str, expected_current: str) -> bool:
-        """Atomically record granted consent and claim a document for embedding."""
+    def claim_for_embedding(
+        self,
+        document_id: str,
+        expected_current: str,
+        *,
+        provider: str = "gemini",
+    ) -> bool:
+        """Atomically record provider-scoped granted consent and claim for embedding."""
         with self._connection() as connection:
             cursor = connection.execute(
                 """
@@ -299,32 +468,155 @@ class SQLiteDatabase:
 
             connection.execute(
                 """
-                INSERT INTO consents (document_id, granted, granted_at)
-                VALUES (?, 1, CURRENT_TIMESTAMP)
-                ON CONFLICT(document_id) DO UPDATE
+                INSERT INTO provider_consents (document_id, provider, granted, granted_at)
+                VALUES (?, ?, 1, CURRENT_TIMESTAMP)
+                ON CONFLICT(document_id, provider) DO UPDATE
                 SET granted = 1,
                     granted_at = CURRENT_TIMESTAMP
                 """,
-                (document_id,),
+                (document_id, provider),
             )
             return True
 
-    def is_document_indexed(self, document_id: str) -> bool:
-        """Return True only when status is ready, consent is granted, and chunks exist."""
+    def is_document_indexed(
+        self,
+        document_id: str,
+        *,
+        expected_provider: str = "gemini",
+        expected_embedding_identity: str | None = None,
+    ) -> bool:
+        """Return True only when ready, consented for provider, and chunks match identity."""
         with self._connection() as connection:
-            row = connection.execute(
-                """
-                SELECT 1
-                FROM documents d
-                JOIN consents c ON c.document_id = d.id
-                WHERE d.id = ?
-                  AND d.status = 'ready'
-                  AND c.granted = 1
-                  AND EXISTS (SELECT 1 FROM chunks ch WHERE ch.document_id = d.id)
-                """,
-                (document_id,),
-            ).fetchone()
+            if expected_embedding_identity is not None:
+                row = connection.execute(
+                    """
+                    SELECT 1
+                    FROM documents d
+                    JOIN provider_consents pc
+                      ON pc.document_id = d.id AND pc.provider = ?
+                    WHERE d.id = ?
+                      AND d.status = 'ready'
+                      AND pc.granted = 1
+                      AND EXISTS (
+                          SELECT 1 FROM chunks ch
+                          WHERE ch.document_id = d.id
+                            AND ch.embedding_identity = ?
+                      )
+                    """,
+                    (expected_provider, document_id, expected_embedding_identity),
+                ).fetchone()
+            else:
+                row = connection.execute(
+                    """
+                    SELECT 1
+                    FROM documents d
+                    JOIN provider_consents pc
+                      ON pc.document_id = d.id AND pc.provider = ?
+                    WHERE d.id = ?
+                      AND d.status = 'ready'
+                      AND pc.granted = 1
+                      AND EXISTS (
+                          SELECT 1 FROM chunks ch
+                          WHERE ch.document_id = d.id
+                            AND ch.embedding_identity IS NOT NULL
+                            AND ch.embedding_identity != ''
+                      )
+                    """,
+                    (expected_provider, document_id),
+                ).fetchone()
             return row is not None
+
+    def get_eligible_indexed_chunks(
+        self,
+        *,
+        expected_provider: str = "gemini",
+        expected_embedding_identity: str = "gemini:gemini-embedding-2:1536",
+    ) -> dict[str, IndexedChunkMetadata]:
+        """Return authoritative metadata for chunks matching provider and embedding identity."""
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT
+                    ch.id AS point_id,
+                    ch.document_id AS document_id,
+                    ch.chunk_index AS chunk_index,
+                    ch.chunk_id AS chunk_id,
+                    ch.page_refs AS page_refs,
+                    ch.embedding_identity AS embedding_identity,
+                    d.original_filename AS original_filename
+                FROM documents d
+                JOIN provider_consents pc
+                  ON pc.document_id = d.id AND pc.provider = ?
+                JOIN chunks ch ON ch.document_id = d.id
+                WHERE d.status = 'ready'
+                  AND pc.granted = 1
+                  AND ch.embedding_identity = ?
+                ORDER BY d.id ASC, ch.chunk_index ASC
+                """,
+                (expected_provider, expected_embedding_identity),
+            ).fetchall()
+
+        eligible: dict[str, IndexedChunkMetadata] = {}
+        seen_doc_indices: set[tuple[str, int]] = set()
+        for row in rows:
+            meta = _validate_indexed_chunk_row(
+                row,
+                expected_embedding_identity=expected_embedding_identity,
+            )
+            if meta is None:
+                continue
+            doc_index_key = (meta.document_id, meta.chunk_index)
+            if doc_index_key in seen_doc_indices:
+                continue
+            seen_doc_indices.add(doc_index_key)
+            eligible[meta.point_id] = meta
+        return eligible
+
+    def get_eligible_chunks_by_ids(
+        self,
+        point_ids: Sequence[str],
+        *,
+        expected_provider: str = "gemini",
+        expected_embedding_identity: str = "gemini:gemini-embedding-2:1536",
+    ) -> dict[str, IndexedChunkMetadata]:
+        """Re-validate eligibility, provider consent, and embedding identity for point IDs."""
+        unique_ids = [pid for pid in dict.fromkeys(point_ids) if isinstance(pid, str) and pid]
+        if not unique_ids:
+            return {}
+
+        placeholders = ", ".join("?" for _ in unique_ids)
+        with self._connection() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT
+                    ch.id AS point_id,
+                    ch.document_id AS document_id,
+                    ch.chunk_index AS chunk_index,
+                    ch.chunk_id AS chunk_id,
+                    ch.page_refs AS page_refs,
+                    ch.embedding_identity AS embedding_identity,
+                    d.original_filename AS original_filename
+                FROM documents d
+                JOIN provider_consents pc
+                  ON pc.document_id = d.id AND pc.provider = ?
+                JOIN chunks ch ON ch.document_id = d.id
+                WHERE ch.id IN ({placeholders})
+                  AND d.status = 'ready'
+                  AND pc.granted = 1
+                  AND ch.embedding_identity = ?
+                """,
+                (expected_provider, *unique_ids, expected_embedding_identity),
+            ).fetchall()
+
+        eligible: dict[str, IndexedChunkMetadata] = {}
+        for row in rows:
+            meta = _validate_indexed_chunk_row(
+                row,
+                expected_embedding_identity=expected_embedding_identity,
+            )
+            if meta is not None:
+                eligible[meta.point_id] = meta
+        return eligible
 
     def recover_interrupted_embeddings(self) -> int:
         """Transition interrupted 'embedding' documents to 'failed' on startup.
@@ -343,8 +635,16 @@ class SQLiteDatabase:
             )
             return cursor.rowcount
 
-    def migrate_legacy_unindexed_documents(self) -> int:
-        """Move legacy Day 2 unindexed 'ready' documents back to 'awaiting_consent'."""
+    def migrate_legacy_unindexed_documents(
+        self,
+        *,
+        expected_provider: str = "gemini",
+        expected_embedding_identity: str = "gemini:gemini-embedding-2:1536",
+    ) -> int:
+        """Move unindexed or incompatible-provider 'ready' documents to 'awaiting_consent'.
+
+        Preserves original files, document rows, historical consents, and chunk rows.
+        """
         with self._connection() as connection:
             cursor = connection.execute(
                 """
@@ -353,15 +653,24 @@ class SQLiteDatabase:
                 WHERE status = 'ready'
                   AND (
                     NOT EXISTS (
-                        SELECT 1 FROM consents c
-                        WHERE c.document_id = documents.id AND c.granted = 1
+                        SELECT 1 FROM provider_consents pc
+                        WHERE pc.document_id = documents.id
+                          AND pc.provider = ?
+                          AND pc.granted = 1
                     )
                     OR NOT EXISTS (
                         SELECT 1 FROM chunks ch
                         WHERE ch.document_id = documents.id
+                          AND ch.embedding_identity = ?
+                    )
+                    OR EXISTS (
+                        SELECT 1 FROM chunks ch
+                        WHERE ch.document_id = documents.id
+                          AND (ch.embedding_identity IS NULL OR ch.embedding_identity != ?)
                     )
                   )
-                """
+                """,
+                (expected_provider, expected_embedding_identity, expected_embedding_identity),
             )
             return cursor.rowcount
 

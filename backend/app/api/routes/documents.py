@@ -11,7 +11,7 @@ from app.core.config import get_settings
 from app.ingestion.extractor import extract_document
 from app.ingestion.service import ingest_document
 from app.ingestion.tokenizer import split_with_page_refs, validate_token_limit
-from app.integrations.openai import embed_texts
+from app.integrations.gemini import embed_texts
 from app.integrations.qdrant_ops import (
     QdrantIntegrationError,
     delete_document_points,
@@ -65,8 +65,14 @@ def give_consent(document_id: str, consent: ConsentRequest, request: Request):
         )
 
     current_status = doc["status"]
-    existing_consent = db.get_consent(document_id)
-    is_indexed = current_status == "ready" and db.is_document_indexed(document_id)
+    provider = settings.embedding_provider
+    embedding_identity = settings.embedding_identity
+    existing_consent = db.get_consent(document_id, provider=provider)
+    is_indexed = current_status == "ready" and db.is_document_indexed(
+        document_id,
+        expected_provider=provider,
+        expected_embedding_identity=embedding_identity,
+    )
 
     if not consent.granted:
         if existing_consent is True or is_indexed or current_status == "embedding":
@@ -74,7 +80,7 @@ def give_consent(document_id: str, consent: ConsentRequest, request: Request):
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Consent revocation is not supported",
             )
-        db.upsert_consent(document_id, False)
+        db.upsert_consent(document_id, False, provider=provider)
         if current_status == "ready" and not is_indexed:
             db.atomic_status_transition(document_id, "ready", "awaiting_consent")
         raise HTTPException(
@@ -122,7 +128,7 @@ def give_consent(document_id: str, consent: ConsentRequest, request: Request):
             detail="Document source file is unavailable; embedding cannot proceed",
         )
 
-    claimed = db.claim_for_embedding(document_id, current_status)
+    claimed = db.claim_for_embedding(document_id, current_status, provider=provider)
     if not claimed:
         refreshed = db.get_document(document_id)
         if not refreshed:
@@ -158,7 +164,11 @@ def give_consent(document_id: str, consent: ConsentRequest, request: Request):
         qdrant_client = request.app.state.qdrant_client
         ensure_collection(qdrant_client, settings)
 
-        embeddings = embed_texts(chunks, settings=settings)
+        embeddings = embed_texts(
+            chunks,
+            settings=settings,
+            title=doc["original_filename"],
+        )
         if len(embeddings) != len(chunks):
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
@@ -179,6 +189,7 @@ def give_consent(document_id: str, consent: ConsentRequest, request: Request):
                 "original_filename": doc["original_filename"],
                 "page_refs": page_refs,
                 "text": text,
+                "embedding_identity": embedding_identity,
             }
             points.append((point_id, vec, payload))
             chunk_records.append(
@@ -187,13 +198,18 @@ def give_consent(document_id: str, consent: ConsentRequest, request: Request):
                     "chunk_index": idx,
                     "chunk_id": chunk_id,
                     "page_refs": json.dumps(page_refs),
+                    "embedding_identity": embedding_identity,
                 }
             )
 
         # Remove any prior points for this document only after replacement embeddings succeed.
         delete_document_points(qdrant_client, settings, document_id)
         upsert_points(qdrant_client, settings, points)
-        db.replace_chunks(document_id, chunk_records)
+        db.replace_chunks(
+            document_id,
+            chunk_records,
+            embedding_identity=embedding_identity,
+        )
         db.update_document_status(document_id, "ready")
     except ValueError as exc:
         _mark_failed_safely(db, document_id)

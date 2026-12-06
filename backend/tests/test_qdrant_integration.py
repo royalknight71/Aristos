@@ -37,18 +37,46 @@ def test_ensure_collection_creates_with_cosine_and_configured_dim() -> None:
     client = QdrantClient(":memory:")
     settings = Settings(
         _env_file=None,
-        qdrant_collection="aristos_chunks",
+        qdrant_collection="aristos_chunks_gemini_v2",
         embedding_dim=1536,
     )
 
     ensure_collection(client, settings)
 
-    info = client.get_collection("aristos_chunks")
+    info = client.get_collection("aristos_chunks_gemini_v2")
     assert info.config.params.vectors.size == 1536
     assert info.config.params.vectors.distance == models.Distance.COSINE
 
     # Calling a second time is a safe no-op
     ensure_collection(client, settings)
+    client.close()
+
+
+def test_ensure_collection_preserves_legacy_openai_collection() -> None:
+    client = QdrantClient(":memory:")
+    client.create_collection(
+        collection_name="aristos_chunks",
+        vectors_config=models.VectorParams(size=1536, distance=models.Distance.COSINE),
+    )
+    client.upsert(
+        collection_name="aristos_chunks",
+        points=[
+            models.PointStruct(
+                id="11111111-1111-5111-8111-111111111111",
+                vector=[0.1] * 1536,
+                payload={"document_id": "legacy-doc", "text": "legacy"},
+            )
+        ],
+        wait=True,
+    )
+
+    settings = Settings(_env_file=None)
+    assert settings.qdrant_collection == "aristos_chunks_gemini_v2"
+    ensure_collection(client, settings)
+
+    assert client.collection_exists("aristos_chunks") is True
+    assert client.count("aristos_chunks", exact=True).count == 1
+    assert client.collection_exists("aristos_chunks_gemini_v2") is True
     client.close()
 
 
@@ -143,7 +171,7 @@ def test_upsert_points_persists_payload_and_is_idempotent() -> None:
     client = QdrantClient(":memory:")
     settings = Settings(
         _env_file=None,
-        qdrant_collection="aristos_chunks",
+        qdrant_collection="aristos_chunks_gemini_v2",
         embedding_dim=4,
     )
     ensure_collection(client, settings)
@@ -156,14 +184,15 @@ def test_upsert_points_persists_payload_and_is_idempotent() -> None:
         "original_filename": "spec.pdf",
         "page_refs": [1, 2],
         "text": "hello world",
+        "embedding_identity": "gemini:gemini-embedding-2:4",
     }
 
     upsert_points(client, settings, [(point_id, [0.1, 0.2, 0.3, 0.4], payload)])
     upsert_points(client, settings, [(point_id, [0.1, 0.2, 0.3, 0.4], payload)])
 
-    count = client.count("aristos_chunks", exact=True).count
+    count = client.count("aristos_chunks_gemini_v2", exact=True).count
     assert count == 1
-    records = client.retrieve("aristos_chunks", ids=[point_id], with_payload=True)
+    records = client.retrieve("aristos_chunks_gemini_v2", ids=[point_id], with_payload=True)
     assert len(records) == 1
     assert records[0].payload == payload
     client.close()
