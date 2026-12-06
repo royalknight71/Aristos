@@ -230,3 +230,93 @@ def test_legacy_tables_with_orphan_consent_preserve_data_and_report_blocker(
     # Neither valid records nor pre-existing orphan records are silently deleted
     assert database.get_consent("doc-1") is True
     assert database.get_consent("orphan-id") is True
+
+
+def test_legacy_openai_database_migration_is_idempotent_and_preserves_history(
+    tmp_path,
+) -> None:
+    database_path = tmp_path / "legacy_openai.sqlite"
+    with sqlite3.connect(database_path) as conn:
+        conn.execute(
+            """
+            CREATE TABLE documents (
+                id TEXT PRIMARY KEY,
+                original_filename TEXT NOT NULL,
+                storage_key TEXT NOT NULL,
+                status TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE consents (
+                document_id TEXT PRIMARY KEY,
+                granted BOOLEAN NOT NULL,
+                granted_at TIMESTAMP NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE chunks (
+                id TEXT PRIMARY KEY,
+                document_id TEXT NOT NULL,
+                chunk_index INTEGER NOT NULL,
+                chunk_id TEXT NOT NULL,
+                page_refs TEXT,
+                FOREIGN KEY (document_id) REFERENCES documents(id)
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO documents VALUES ('doc-openai', 'old.pdf', 'doc-openai.pdf', 'ready')"
+        )
+        conn.execute(
+            "INSERT INTO consents VALUES ('doc-openai', 1, '2026-11-06 09:51:29')"
+        )
+        conn.execute(
+            "INSERT INTO consents VALUES ('orphan-id', 1, '2026-11-06 09:51:29')"
+        )
+        conn.execute(
+            "INSERT INTO chunks VALUES ('pt-openai', 'doc-openai', 0, 'doc-openai_c0', '[1]')"
+        )
+
+    database = SQLiteDatabase(database_path)
+    database.initialize()
+    database.initialize()
+
+    fk_status = database.get_foreign_key_status()
+    assert fk_status["provider_consents_has_fk"] is True
+    assert fk_status["orphan_consent_ids"] == ["orphan-id"]
+
+    migrated_first = database.migrate_legacy_unindexed_documents(
+        expected_provider="gemini",
+        expected_embedding_identity="gemini:gemini-embedding-2:1536",
+    )
+    migrated_second = database.migrate_legacy_unindexed_documents(
+        expected_provider="gemini",
+        expected_embedding_identity="gemini:gemini-embedding-2:1536",
+    )
+    assert migrated_first == 1
+    assert migrated_second == 0
+
+    assert database.get_document("doc-openai")["status"] == "awaiting_consent"
+    assert database.get_consent("doc-openai") is True
+    assert database.get_consent("orphan-id") is True
+    assert database.get_consent("doc-openai", provider="gemini") is None
+    assert database.get_chunks("doc-openai")[0]["embedding_identity"] is None
+    assert (
+        database.is_document_indexed(
+            "doc-openai",
+            expected_provider="gemini",
+            expected_embedding_identity="gemini:gemini-embedding-2:1536",
+        )
+        is False
+    )
+    assert (
+        database.get_eligible_indexed_chunks(
+            expected_provider="gemini",
+            expected_embedding_identity="gemini:gemini-embedding-2:1536",
+        )
+        == {}
+    )

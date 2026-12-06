@@ -6,7 +6,7 @@ confirmed point upserts used by the ingestion consent endpoint.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import httpx
@@ -17,6 +17,8 @@ from qdrant_client.models import (
     FieldCondition,
     Filter,
     FilterSelector,
+    HasIdCondition,
+    MatchAny,
     MatchValue,
     PointStruct,
     UpdateStatus,
@@ -193,3 +195,81 @@ def upsert_points(
     update_status = getattr(result, "status", None)
     if isinstance(update_status, UpdateStatus) and update_status != UpdateStatus.COMPLETED:
         raise QdrantIntegrationError("Vector store upsert did not complete")
+
+
+def validate_collection_for_retrieval(client: QdrantClient, settings: Settings) -> None:
+    """Verify read-only that the expected Qdrant collection exists and matches schema."""
+    collection_name = settings.qdrant_collection
+    try:
+        exists = client.collection_exists(collection_name)
+    except (
+        UnexpectedResponse,
+        ResponseHandlingException,
+        httpx.HTTPError,
+        OSError,
+        RuntimeError,
+        TimeoutError,
+        ValueError,
+    ) as exc:
+        raise QdrantIntegrationError("Vector store is unavailable") from exc
+
+    if not exists:
+        raise QdrantIntegrationError(
+            f"Qdrant collection '{collection_name}' is missing"
+        )
+
+    _validate_collection_schema(client, settings)
+
+
+def search_eligible_chunks(
+    client: QdrantClient,
+    settings: Settings,
+    *,
+    query_vector: list[float],
+    eligible_document_ids: Sequence[str],
+    eligible_point_ids: Sequence[str],
+    limit: int,
+) -> list[Any]:
+    """Run read-only filtered Cosine vector search using ``query_points``."""
+    if limit <= 0 or not eligible_document_ids or not eligible_point_ids:
+        return []
+
+    query_filter = Filter(
+        must=[
+            FieldCondition(
+                key="document_id",
+                match=MatchAny(any=list(eligible_document_ids)),
+            ),
+            FieldCondition(
+                key="embedding_identity",
+                match=MatchValue(value=settings.embedding_identity),
+            ),
+            HasIdCondition(has_id=list(eligible_point_ids)),
+        ]
+    )
+
+    try:
+        response = client.query_points(
+            collection_name=settings.qdrant_collection,
+            query=query_vector,
+            query_filter=query_filter,
+            limit=limit,
+            with_payload=True,
+            with_vectors=False,
+        )
+    except (
+        UnexpectedResponse,
+        ResponseHandlingException,
+        httpx.HTTPError,
+        OSError,
+        RuntimeError,
+        TimeoutError,
+        ValueError,
+    ) as exc:
+        raise QdrantIntegrationError("Vector store search failed") from exc
+
+    points = getattr(response, "points", None)
+    if not isinstance(points, Sequence) or isinstance(points, (str, bytes, bytearray)):
+        raise QdrantIntegrationError("Vector store search returned malformed response")
+
+    return list(points)

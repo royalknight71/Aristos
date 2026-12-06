@@ -1,17 +1,22 @@
 # Aristos — Engineering Knowledge Copilot
 
-Aristos is a single-user Engineering Knowledge Copilot. Its MVP lets one user upload PDF, TXT, and Markdown documents, grant explicit consent for indexing, ask questions, retrieve relevant passages, and receive answers grounded in those passages with citations. It abstains when the available evidence is insufficient.
+Aristos is a single-user Engineering Knowledge Copilot. Its MVP lets one user upload PDF, TXT, and Markdown documents, grant explicit consent for external AI processing, ask questions, retrieve relevant passages, and (in planned Day 5) receive answers grounded in those passages with citations while abstaining when evidence is insufficient.
 
 ## MVP status
 
-**Implemented (Days 1–3):**
+**Implemented (Days 1–4 Semantic Retrieval; Gemini Migration Complete):**
 - **Day 1 — Foundation:** FastAPI modular monolith, Pydantic Settings, SQLite metadata initialization, local storage path validation, Docker Compose for Qdrant (`v1.20.0`), and `GET /health` / `GET /health/qdrant`.
 - **Day 2 — Upload and validation:** `POST /documents/` validating PDF, TXT, and Markdown files, 20 MiB upload limit, 300-page PDF limit, 60-second periodic extraction elapsed-time check, 1 MiB UTF-8 normalized text limit, safe local storage keys, and SQLite metadata persistence.
-- **Day 3 — Synchronous ingestion & indexing:** `POST /documents/{document_id}/consent` enforcing explicit consent before external AI processing, `cl100k_base` tokenization (`700`-token chunks, `100`-token overlap, `100,000`-token document limit), structured PDF page references, OpenAI `text-embedding-3-small` (1536 dimensions), Qdrant `aristos_chunks` collection validation and indexing with deterministic UUID5 point IDs, atomic status claiming, crash recovery, document-scoped vector cleanup on retry, and SQLite metadata/FK handling. Hybrid integration testing (real SQLite + Qdrant with mocked OpenAI embeddings) is complete; **live OpenAI API verification is explicitly deferred** (see [Verification and known limitations](#verification-and-known-limitations)).
+- **Day 3 — Synchronous ingestion & indexing:** `POST /documents/{document_id}/consent` enforcing explicit consent before external AI processing, `cl100k_base` tokenization (`700`-token chunks, `100`-token overlap, `100,000`-token document limit), structured PDF page references, synchronous embedding generation (`1536` dimensions), Qdrant collection validation and indexing with deterministic UUID5 point IDs, atomic status claiming, crash recovery, document-scoped vector cleanup on retry, and SQLite metadata/FK handling.
+- **Day 4 — Semantic retrieval engine & Gemini migration:**
+  - Migrated embeddings from OpenAI to the **Google Gemini Developer API** (`google-genai` SDK, stable `gemini-embedding-2`, `1536` dimensions) to provide a zero-cost free-tier setup for development and demonstration.
+  - Added versioned Qdrant collection `aristos_chunks_gemini_v2` (preserving legacy `aristos_chunks` untouched) and explicit embedding identity `gemini:gemini-embedding-2:1536`.
+  - Added provider-scoped consent (`provider_consents`) and chunk identity (`chunks.embedding_identity`) so legacy OpenAI-indexed documents are safely migrated to `awaiting_consent` and excluded from retrieval until explicitly re-consented for Gemini.
+  - Added `POST /retrieval/search` with strict request validation (`question` `1–2,000` trimmed chars, Unicode preserved; `top_k` `1–10`, default `5`), read-only Qdrant schema validation, pre-`top_k` SQLite eligibility filtering, post-search payload/readiness re-verification, and descending raw Cosine similarity scores.
 
-**Planned (Days 4–7, not yet implemented):**
-- Question answering, vector retrieval, grounded LLM generation, citation validation, and abstention (Day 4).
-- React frontend workflow (Day 5; currently only a minimal landing screen exists).
+**Planned (not yet implemented):**
+- Grounded Gemini LLM answer generation, citation validation, and abstention (Day 5).
+- React frontend workflow (Day 5+; currently only a minimal landing screen exists).
 - End-to-end document deletion endpoint/lifecycle and full MVP integration review (Days 6–7).
 
 ## MVP technology
@@ -24,43 +29,49 @@ Aristos is a single-user Engineering Knowledge Copilot. Its MVP lets one user up
 | Original files | Local file storage |
 | Tokenization | `tiktoken` (`cl100k_base`) |
 | PDF extraction | PyMuPDF |
-| Vector retrieval | Qdrant |
-| Embeddings and answer generation | OpenAI embeddings (`text-embedding-3-small`) and LLM (planned) |
+| Vector retrieval | Qdrant (`aristos_chunks_gemini_v2`, Cosine, 1536 dims) |
+| Embeddings and answer generation | Google Gemini Developer API (`google-genai`, `gemini-embedding-2`); LLM answering planned |
 | Local services | Docker Compose |
 
-The backend is a modular monolith. Ingestion runs synchronously in the API process; the MVP has no background worker, Redis, or job broker. SQLite and local files keep a single-user local deployment simple to run, inspect, and back up. Qdrant holds derived vectors and can be rebuilt from retained source files. OpenAI credentials are backend-only configuration and must never be committed, logged, or sent to the browser.
+The backend is a modular monolith. Ingestion and retrieval run synchronously in the API process; the MVP has no background worker, Redis, or job broker. SQLite and local files keep a single-user local deployment simple to run, inspect, and back up. Qdrant holds derived vectors and can be rebuilt from retained source files. `GEMINI_API_KEY` is backend-only configuration and must never be committed, logged, or sent to the browser.
 
-## Document lifecycle and indexing flow (Days 2–3)
+## Document lifecycle, consent, and privacy
 
 Approved document status lifecycle:
 
 `processing → awaiting_consent → embedding → ready` (with transitions to `failed` on errors and safe retry support for eligible documents).
 
-1. **Upload (`POST /documents/`):** Validates file extension (`.pdf`, `.txt`, `.md`), stores the bytes under a UUID-derived local storage key, inserts SQLite metadata with status `processing`, extracts normalized text (preserving structured PyMuPDF 1-based page numbers for PDFs and `[]` for TXT/Markdown), enforces the 1 MiB UTF-8 and 100,000-token limits, and transitions status to `awaiting_consent`. **No content is sent to OpenAI during upload.**
-2. **Explicit consent & indexing (`POST /documents/{document_id}/consent`):**
+1. **Upload (`POST /documents/`):** Validates file extension (`.pdf`, `.txt`, `.md`), stores the bytes under a UUID-derived local storage key, inserts SQLite metadata with status `processing`, extracts normalized text (preserving structured PyMuPDF 1-based page numbers for PDFs and `[]` for TXT/Markdown), enforces the 1 MiB UTF-8 and 100,000-token limits, and transitions status to `awaiting_consent`. **No content is sent to Google Gemini during upload.**
+2. **Explicit Gemini consent & indexing (`POST /documents/{document_id}/consent`):**
    - Unknown document IDs return `404` without creating orphan consent rows.
-   - `{"granted": false}` records declined consent (without overwriting previously granted consent) and returns `400` without calling OpenAI.
-   - `{"granted": true}` atomically claims eligible `awaiting_consent`, `failed` (when the original source file remains safely on disk), or unindexed legacy Day 2 records into `embedding`, validates Qdrant collection availability/schema (`aristos_chunks`, 1536 dimensions, `Cosine`) *before* making paid API calls, chunks with `700`/`100` defaults, generates `text-embedding-3-small` embeddings, removes any prior Qdrant points for that `document_id`, upserts deterministic UUID5 points (`uuid5(NAMESPACE_DNS, f"{document_id}_{chunk_index}")`) with `wait=True`, persists chunk metadata in SQLite, and marks the document `ready`.
+   - `{"granted": false}` records declined Gemini consent (without overwriting previously granted consent) and returns `400` without calling Gemini.
+   - `{"granted": true}` atomically claims eligible `awaiting_consent`, `failed` (when the original source file remains safely on disk), or unindexed/legacy-provider `ready` records into `embedding`, validates Qdrant collection availability/schema (`aristos_chunks_gemini_v2`, `1536` dimensions, `Cosine`) *before* making Gemini API calls, chunks with `700`/`100` defaults, formats each chunk as `title: {document_title} | text: {chunk_text}` (path-stripped filename or `none`), wraps each chunk in a separate `types.Content` object so Gemini does not aggregate inputs, generates `gemini-embedding-2` (`output_dimensionality=1536`) embeddings synchronously, removes any prior Qdrant points for that `document_id` in `aristos_chunks_gemini_v2`, upserts deterministic UUID5 points (`uuid5(NAMESPACE_DNS, f"{document_id}_{chunk_index}")`) with original chunk text and `embedding_identity`, persists chunk metadata in SQLite, and marks the document `ready`.
    - On failure during embedding or indexing, the document transitions to `failed` while retaining the original source file and granted consent so it can be retried safely.
+3. **Semantic retrieval (`POST /retrieval/search`):**
+   - Validates `question` and `top_k`, checks SQLite eligibility (`status='ready'`, granted Gemini consent, matching `embedding_identity`) before external calls, validates `aristos_chunks_gemini_v2` read-only, formats the query as `task: question answering | query: {question}`, embeds via Gemini when configured and eligible documents exist, filters Qdrant `query_points` by `document_id`, `embedding_identity`, and SQLite point IDs before `top_k` selection, re-verifies final eligibility and payload consistency against SQLite, and returns raw Cosine scores.
+   - If zero eligible Gemini-indexed documents exist, returns HTTP `200` with empty results without calling Gemini.
 
-Planned flows for question answering (Day 4) and document deletion (Day 6) are described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+> [!IMPORTANT]
+> **Free-tier Gemini privacy notice:** After explicit user consent, extracted document chunks are sent to Google Gemini for indexing, and submitted retrieval questions are sent to Google Gemini for query embedding. Under Google's Gemini API free tier, inputs may be used to improve Google's products. Do **not** upload confidential, sensitive, personal, or proprietary documents when running on the free tier.
 
 ## Preserved processing defaults
 
 - Accept PDF, TXT, and Markdown only; maximum upload size is 20 MiB.
 - Maximum PDF length is 300 pages; periodic elapsed-time extraction limit is 60 seconds (checked between pages, not a hard process kill).
-- Maximum normalized text is 1 MiB UTF-8 and 100,000 counted `cl100k_base` input tokens per document, whichever comes first. Over-limit files are rejected rather than truncated.
-- Default chunking uses `cl100k_base` with 700-token chunks and 100-token overlap (configurable experimental defaults, not an optimality claim).
-- Embedding model defaults to `text-embedding-3-small` (1536 dimensions) with bounded per-request timeouts (`30s`), deadline-aware retries (`max_retries=2`), batching (`64`), and a `120s` overall embedding budget.
+- Maximum normalized text is 1 MiB UTF-8 and 100,000 counted `cl100k_base` local input tokens per document, whichever comes first. Over-limit files are rejected rather than truncated.
+- Default chunking uses `cl100k_base` with 700-token chunks and 100-token overlap (local tokenization estimates well below `gemini-embedding-2`'s 8,192-token input limit).
+- Embedding model defaults to `gemini-embedding-2` (`1536` dimensions) on the standard synchronous Gemini Developer API (`batchEmbedContents` via separate `Content` items; no paid Batch API) with `30s` per-request timeouts, SDK internal retries disabled (`attempts=1`), deadline-aware retries (`max_retries=2`), batching (`16`), `120s` overall embedding budget, and fail-fast handling for exhausted daily quotas.
+- Semantic retrieval defaults to `top_k=5` (bounds `1–10`), `2,000`-character maximum trimmed question length, Cosine distance on `aristos_chunks_gemini_v2`, descending raw similarity score ordering (no arbitrary similarity thresholds or fabricated confidence percentages), and strict read-only SQLite eligibility filtering.
 
-## API endpoints (implemented through Day 3)
+## API endpoints (implemented through Day 4 Semantic Retrieval)
 
 | Method & Path | Purpose | Request / Notes |
 |---|---|---|
 | `GET /health` | API liveness check | Returns `{"status": "ok"}` |
 | `GET /health/qdrant` | Qdrant connectivity check | Returns `{"status": "ok"}` or `503` `{"status": "unavailable"}` |
 | `POST /documents/` | Upload & validate document | `multipart/form-data` field `file`; returns `200` `{"id", "original_filename", "status": "awaiting_consent"}` |
-| `POST /documents/{document_id}/consent` | Record consent & index synchronously | JSON `{"granted": true}` (or `false`); returns `200` `{"id", "original_filename", "status": "ready"}` on completion |
+| `POST /documents/{document_id}/consent` | Record Gemini consent & index synchronously | JSON `{"granted": true}` (or `false`); returns `200` `{"id", "original_filename", "status": "ready"}` on completion |
+| `POST /retrieval/search` | Semantic evidence retrieval | JSON `{"question": "...", "top_k": 5}`; returns ranked eligible chunks with raw Cosine scores and `total_results` |
 
 ## Local development
 
@@ -72,16 +83,29 @@ docker compose up -d qdrant
 
 ### Backend
 
-Set non-secret settings in `backend/.env` (see [backend/.env.example](backend/.env.example)) and provide `OPENAI_API_KEY` securely in the backend process environment only when running live embedding operations:
+Set non-secret settings in `backend/.env` (see [backend/.env.example](backend/.env.example)) and provide `GEMINI_API_KEY` securely in the backend process environment only when running live embedding or retrieval operations:
 
 ```powershell
 cd backend
 uv sync
-$env:OPENAI_API_KEY = "<your-openai-api-key>"  # Only required at consent/embedding time
+$env:GEMINI_API_KEY = "<your-gemini-api-key>"  # Required for live consent/indexing and query embedding
 uv run uvicorn app.main:app --reload
 ```
 
-Do not commit `.env` files or API keys, and never expose `OPENAI_API_KEY` in frontend configuration or logs. The API runs at `http://127.0.0.1:8000`.
+Do not commit `.env` files or API keys, and never expose `GEMINI_API_KEY` in frontend configuration or logs. The API runs at `http://127.0.0.1:8000`.
+
+### Smoke tests
+
+Two reproducible smoke-test scripts are provided in `backend/scripts/`:
+
+```powershell
+cd backend
+# 1. Hybrid retrieval smoke test (mocked Gemini embeddings + real SQLite & Docker Qdrant)
+.\.venv\Scripts\python.exe scripts\smoke_test_retrieval_hybrid.py
+
+# 2. Manual live Gemini + Docker Qdrant smoke test (requires GEMINI_API_KEY and running Qdrant)
+.\.venv\Scripts\python.exe scripts\smoke_test_gemini_live.py
+```
 
 ### Frontend scaffold
 
@@ -93,35 +117,41 @@ npm run dev
 
 ## Security and quality
 
-The backend validates all uploads and boundaries, enforces upload/page/text/token limits, isolates storage paths to `upload_dir`, returns safe errors without leaking stack traces, secrets, or document contents, and requires explicit user consent before sending document content to OpenAI. Retrieval (Day 4) and deletion (Day 6) remain planned and must enforce document readiness and recoverable cleanup.
+The backend validates all uploads and boundaries, enforces upload/page/text/token limits, isolates storage paths to `upload_dir`, returns safe errors without leaking stack traces, secrets, or document contents, requires explicit provider-scoped consent before sending document content to Google Gemini, and isolates Gemini embeddings in `aristos_chunks_gemini_v2` away from legacy OpenAI collections (`aristos_chunks`).
 
 ## Verification and known limitations
 
-**Verified results (Day 3):**
-- **Ruff (`.\.venv\Scripts\python.exe -m ruff check app tests`):** `All checks passed!`
-- **pytest (`.\.venv\Scripts\python.exe -m pytest -p no:cacheprovider --basetemp=.\.pytest_tmp -v -rs`):** `83 passed, 1 skipped` (zero warnings; mock OpenAI embeddings used in automated tests).
-- **Dependency lock (`uv lock --check`):** Valid (`Resolved 51 packages`).
-- **Live Docker Qdrant (`v1.20.0`) smoke test:** Passed (collection creation, 1536-dim Cosine vectors, upsert, retrieval, payload integrity, and duplicate-upsert protection verified).
-- **Hybrid upload-to-ready integration test:** Passed using mocked OpenAI embeddings with real SQLite and Qdrant.
+**Verified results (Day 4 Complete):**
+- **Ruff (`.\.venv\Scripts\python.exe -m ruff check app tests scripts`):** `All checks passed!`
+- **pytest (`.\.venv\Scripts\python.exe -m pytest -p no:cacheprovider --basetemp=.\.pytest_tmp -v -rs`):** `138 passed, 1 skipped` (zero warnings; automated tests mock Gemini to conserve free-tier quota).
+- **Dependency lock (`uv lock --check`):** Passed (`Resolved 57 packages`).
+- **Hybrid retrieval smoke test (`backend/scripts/smoke_test_retrieval_hybrid.py`):** PASSED (real FastAPI, SQLite, and Docker Qdrant with mocked Gemini embeddings).
+- **Live Gemini integration smoke test (`backend/scripts/smoke_test_gemini_live.py`):** PASSED (real Gemini `gemini-embedding-2` 1536-dim document/query embeddings and real Docker Qdrant indexing/retrieval verified).
+- **Pre-merge code review:** Approved.
 
 **Remaining limitations:**
-1. **Live OpenAI API verification is deferred** because an `OPENAI_API_KEY` is not currently available for live execution.
-2. **Mock embeddings are used only in tests**, never in production application code.
-3. **Startup recovery (`recover_interrupted_embeddings`) assumes a single backend process** and must be reconsidered before multi-worker deployment.
-4. **Provider timeouts and the 120-second embedding budget are best-effort**, not hard OS/process cancellation.
-5. **Existing development database (`backend/data/aristos.db`) `consents` foreign-key migration is blocked** by a pre-existing legacy orphan consent row (`88912c57-2378-4d00-90ed-5d528ce087ca`); the row is intentionally preserved without deleting user data or resetting the database.
-6. **Future retrieval (Day 4) must exclude documents that are not successfully indexed and ready** (requiring `status = 'ready'`, granted consent, and persisted chunk metadata).
-7. **The Windows symlink test (`test_symlink_escape_detection`) skips** due to operating-system symlink privilege restrictions (`WinError 1314`).
+1. **Free-tier Gemini quota & privacy constraints:** Gemini Developer API free-tier rate/daily limits vary by project, and free-tier inputs may be used by Google to improve products.
+2. **Local `cl100k_base` token counting is an estimate**, not an exact Gemini tokenizer count (chunk size `700` provides wide safety margin under `gemini-embedding-2`'s `8,192`-token limit without sending unconsented text externally).
+3. **Bounded single-user retrieval scale:** Filtering Qdrant by authoritative SQLite point IDs (`HasIdCondition`) fits the single-user MVP corpus and should be revisited if scaled to much larger multi-tenant corpora.
+4. **Mock embeddings are used only in automated tests**, never in production application code; live Gemini verification was performed via the manual smoke test.
+5. **Startup recovery (`recover_interrupted_embeddings`) assumes a single backend process** and must be reconsidered before multi-worker deployment.
+6. **Provider timeouts (`30s`) and the `120s` embedding budget are best-effort**, not hard OS/process cancellation.
+7. **Existing development database `consents` foreign-key migration is blocked** by a pre-existing legacy orphan consent record, which is intentionally preserved without deleting user data or resetting the database.
+8. **The Windows symlink test (`test_symlink_escape_detection`) skips** due to operating-system symlink privilege restrictions (`WinError 1314`).
+
+**Optional future improvements (deferred from Day 4 review):**
+- Dynamically align request-schema `top_k` and question-length bounds with `Settings` if looser environment overrides are ever needed beyond the approved MVP limits (`1–10`, `2,000` chars).
+- Add an explicit external-provider/privacy note to the OpenAPI docstring of `POST /documents/{document_id}/consent`.
 
 ## Seven-day MVP roadmap
 
 1. **Day 1 — Foundation (Complete):** settings and secret handling, modular-monolith boundaries, SQLite access, local storage paths, and Docker Compose for Qdrant.
-2. **Day 2 — Upload and validation (Complete):** document API/schema, PDF/TXT/Markdown validation, 20 MiB / 300-page / 1 MiB limits, safe filenames, and local source persistence.
-3. **Day 3 — Synchronous ingestion (Complete; live OpenAI verification deferred):** extraction, `cl100k_base` chunking (700/100, 100k token limit), explicit consent workflow, OpenAI `text-embedding-3-small` integration, Qdrant `aristos_chunks` indexing, retry/crash recovery, and hybrid integration verification.
-4. **Day 4 — Retrieval and answers (Planned):** question validation, vector retrieval (restricted to indexed `ready` documents), grounded LLM answers, citation validation, and abstention.
-5. **Day 5 — User workflow (Planned):** React UI for upload, consent, document listing/deletion, question entry, answers, citations, loading, and error states.
+2. **Day 2 — Upload and validation (Complete):** document API/schema, PDF/TXT/Markdown validation, 20 MiB / 300-page / 1 MiB limits, and local source plus SQLite metadata persistence.
+3. **Day 3 — Synchronous ingestion (Complete):** extraction, `cl100k_base` chunking (700/100, 100k token limit), explicit consent workflow, vector indexing, retry/crash recovery, and hybrid integration verification.
+4. **Day 4 — Semantic retrieval & Gemini migration (Complete):** `POST /retrieval/search`, Google Gemini Developer API (`google-genai`, `gemini-embedding-2`, 1536 dims), asymmetric formatting, versioned `aristos_chunks_gemini_v2` collection (Cosine), provider-scoped consent and legacy OpenAI exclusion, and live Docker Qdrant + Gemini verification.
+5. **Day 5 — Grounded answers & frontend workflow (Next milestone):** grounded Gemini LLM answers, citation validation, abstention, and React UI for upload, consent, document listing/deletion, question entry, answers, citations, loading, and error states.
 6. **Day 6 — Lifecycle and tests (Planned):** deletion with vector/file cleanup and failure reporting; full lifecycle and retrieval/citation tests.
-7. **Day 7 — Integration and review (Planned):** end-to-end local workflow verification (including live OpenAI), defect resolution, security/doc review, and known limitations.
+7. **Day 7 — Integration and review (Planned):** end-to-end local workflow verification (including live Gemini), defect resolution, security/doc review, and known limitations.
 
 ## License
 
