@@ -128,6 +128,7 @@ def retrieve_relevant_chunks(
     settings: Settings | None = None,
     database: SQLiteDatabase,
     qdrant_client: QdrantClient,
+    required_consent_scope: str | None = None,
 ) -> RetrievalSearchResponse:
     """Execute read-only semantic retrieval across eligible indexed documents."""
     active_settings = settings or get_settings()
@@ -173,6 +174,7 @@ def retrieve_relevant_chunks(
         eligible_chunks = database.get_eligible_indexed_chunks(
             expected_provider=expected_provider,
             expected_embedding_identity=expected_identity,
+            required_consent_scope=required_consent_scope,
         )
     except sqlite3.Error as exc:
         logger.exception("Database error while reading eligible chunks")
@@ -205,6 +207,7 @@ def retrieve_relevant_chunks(
         eligible_chunks = database.get_eligible_indexed_chunks(
             expected_provider=expected_provider,
             expected_embedding_identity=expected_identity,
+            required_consent_scope=required_consent_scope,
         )
     except sqlite3.Error as exc:
         logger.exception("Database error while refreshing eligible chunks")
@@ -249,6 +252,7 @@ def retrieve_relevant_chunks(
             matched_point_ids,
             expected_provider=expected_provider,
             expected_embedding_identity=expected_identity,
+            required_consent_scope=required_consent_scope,
         )
     except sqlite3.Error as exc:
         logger.exception("Database error during final retrieval eligibility check")

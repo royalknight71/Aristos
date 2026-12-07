@@ -32,11 +32,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     application = FastAPI(title=app_settings.app_name, lifespan=lifespan)
     application.include_router(health_router)
+    from app.api.routes.chat import router as chat_router
     from app.api.routes.documents import router as documents_router
     from app.api.routes.retrieval import router as retrieval_router
 
     application.include_router(documents_router)
     application.include_router(retrieval_router)
+    application.include_router(chat_router)
 
     return application
 

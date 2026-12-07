@@ -18,7 +18,10 @@ from app.integrations.qdrant_ops import (
     ensure_collection,
     upsert_points,
 )
-from app.storage.database import SQLiteDatabase
+from app.storage.database import (
+    CONSENT_SCOPE_EMBEDDING_AND_GENERATION,
+    SQLiteDatabase,
+)
 from app.storage.file_store import resolve_storage_path
 
 logger = logging.getLogger(__name__)
@@ -53,7 +56,14 @@ def _mark_failed_safely(db: SQLiteDatabase, document_id: str) -> None:
 
 @router.post("/{document_id}/consent", response_model=DocumentResponse)
 def give_consent(document_id: str, consent: ConsentRequest, request: Request):
-    """Record explicit consent and synchronously embed and index the document."""
+    """Record explicit Gemini consent and synchronously embed and index the document.
+
+    Granting consent (``granted=True``) authorizes Aristos to send extracted
+    document content to the Google Gemini Developer API for both vector
+    embedding/indexing and grounded answer generation. Under Google Gemini's
+    free tier, submitted inputs may be used by Google to improve products; do
+    not upload confidential, sensitive, personal, or proprietary documents.
+    """
     settings = getattr(request.app.state, "settings", None) or get_settings()
     db: SQLiteDatabase = request.app.state.database
 
@@ -67,7 +77,9 @@ def give_consent(document_id: str, consent: ConsentRequest, request: Request):
     current_status = doc["status"]
     provider = settings.embedding_provider
     embedding_identity = settings.embedding_identity
+    required_scope = CONSENT_SCOPE_EMBEDDING_AND_GENERATION
     existing_consent = db.get_consent(document_id, provider=provider)
+    existing_scope = db.get_consent_scope(document_id, provider=provider)
     is_indexed = current_status == "ready" and db.is_document_indexed(
         document_id,
         expected_provider=provider,
@@ -89,6 +101,13 @@ def give_consent(document_id: str, consent: ConsentRequest, request: Request):
         )
 
     if is_indexed:
+        if existing_scope != required_scope:
+            db.upsert_consent(
+                document_id,
+                True,
+                provider=provider,
+                consent_scope=required_scope,
+            )
         return {
             "id": document_id,
             "original_filename": doc["original_filename"],
@@ -128,7 +147,12 @@ def give_consent(document_id: str, consent: ConsentRequest, request: Request):
             detail="Document source file is unavailable; embedding cannot proceed",
         )
 
-    claimed = db.claim_for_embedding(document_id, current_status, provider=provider)
+    claimed = db.claim_for_embedding(
+        document_id,
+        current_status,
+        provider=provider,
+        consent_scope=required_scope,
+    )
     if not claimed:
         refreshed = db.get_document(document_id)
         if not refreshed:

@@ -9,6 +9,8 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+CONSENT_SCOPE_EMBEDDING_AND_GENERATION = "embedding_and_generation"
+
 _CONSENTS_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS {table_name} (
     document_id TEXT PRIMARY KEY,
@@ -36,6 +38,7 @@ CREATE TABLE IF NOT EXISTS {table_name} (
     provider TEXT NOT NULL,
     granted BOOLEAN NOT NULL,
     granted_at TIMESTAMP NOT NULL,
+    consent_scope TEXT,
     PRIMARY KEY (document_id, provider),
     FOREIGN KEY (document_id) REFERENCES documents(id)
 )
@@ -144,6 +147,7 @@ class SQLiteDatabase:
 
         self._ensure_foreign_keys()
         self._ensure_chunks_embedding_identity_column()
+        self._ensure_provider_consents_scope_column()
 
     def _table_has_documents_fk(self, connection: sqlite3.Connection, table_name: str) -> bool:
         rows = connection.execute(f"PRAGMA foreign_key_list({table_name})").fetchall()
@@ -187,6 +191,16 @@ class SQLiteDatabase:
             if "embedding_identity" not in column_names:
                 connection.execute(
                     "ALTER TABLE chunks ADD COLUMN embedding_identity TEXT"
+                )
+
+    def _ensure_provider_consents_scope_column(self) -> None:
+        """Add nullable consent_scope column to existing provider_consents without broadening prior grants."""
+        with self._connection() as connection:
+            columns = connection.execute("PRAGMA table_info(provider_consents)").fetchall()
+            column_names = {col["name"] for col in columns}
+            if "consent_scope" not in column_names:
+                connection.execute(
+                    "ALTER TABLE provider_consents ADD COLUMN consent_scope TEXT"
                 )
 
     def _ensure_foreign_keys(self) -> None:
@@ -279,6 +293,7 @@ class SQLiteDatabase:
         granted: bool,
         *,
         provider: str | None = None,
+        consent_scope: str | None = None,
     ) -> None:
         """Insert or update consent without overwriting granted consent with False."""
         with self._connection() as connection:
@@ -302,16 +317,23 @@ class SQLiteDatabase:
                         "Previously granted consent cannot be overwritten with False"
                     )
 
+                effective_scope = consent_scope if granted else None
                 connection.execute(
                     """
-                    INSERT INTO provider_consents (document_id, provider, granted, granted_at)
-                    VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+                    INSERT INTO provider_consents (
+                        document_id, provider, granted, granted_at, consent_scope
+                    )
+                    VALUES (?, ?, ?, CURRENT_TIMESTAMP, ?)
                     ON CONFLICT(document_id, provider) DO UPDATE
                     SET granted = excluded.granted,
-                        granted_at = CURRENT_TIMESTAMP
+                        granted_at = CURRENT_TIMESTAMP,
+                        consent_scope = COALESCE(
+                            excluded.consent_scope,
+                            provider_consents.consent_scope
+                        )
                     WHERE provider_consents.granted = 0 OR excluded.granted = 1
                     """,
-                    (document_id, provider, granted),
+                    (document_id, provider, granted, effective_scope),
                 )
                 return
 
@@ -358,6 +380,26 @@ class SQLiteDatabase:
                     (document_id,),
                 ).fetchone()
             return bool(row["granted"]) if row is not None else None
+
+    def get_consent_scope(
+        self,
+        document_id: str,
+        *,
+        provider: str = "gemini",
+    ) -> str | None:
+        """Return the granted consent_scope for a provider, or None if absent/ungranted."""
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT granted, consent_scope FROM provider_consents
+                WHERE document_id = ? AND provider = ?
+                """,
+                (document_id, provider),
+            ).fetchone()
+            if row is None or not bool(row["granted"]):
+                return None
+            scope = row["consent_scope"]
+            return str(scope) if isinstance(scope, str) and scope else None
 
     def insert_chunk(
         self,
@@ -454,6 +496,7 @@ class SQLiteDatabase:
         expected_current: str,
         *,
         provider: str = "gemini",
+        consent_scope: str | None = None,
     ) -> bool:
         """Atomically record provider-scoped granted consent and claim for embedding."""
         with self._connection() as connection:
@@ -468,13 +511,19 @@ class SQLiteDatabase:
 
             connection.execute(
                 """
-                INSERT INTO provider_consents (document_id, provider, granted, granted_at)
-                VALUES (?, ?, 1, CURRENT_TIMESTAMP)
+                INSERT INTO provider_consents (
+                    document_id, provider, granted, granted_at, consent_scope
+                )
+                VALUES (?, ?, 1, CURRENT_TIMESTAMP, ?)
                 ON CONFLICT(document_id, provider) DO UPDATE
                 SET granted = 1,
-                    granted_at = CURRENT_TIMESTAMP
+                    granted_at = CURRENT_TIMESTAMP,
+                    consent_scope = COALESCE(
+                        excluded.consent_scope,
+                        provider_consents.consent_scope
+                    )
                 """,
-                (document_id, provider),
+                (document_id, provider, consent_scope),
             )
             return True
 
@@ -531,11 +580,18 @@ class SQLiteDatabase:
         *,
         expected_provider: str = "gemini",
         expected_embedding_identity: str = "gemini:gemini-embedding-2:1536",
+        required_consent_scope: str | None = None,
     ) -> dict[str, IndexedChunkMetadata]:
-        """Return authoritative metadata for chunks matching provider and embedding identity."""
+        """Return authoritative metadata for chunks matching provider, consent scope, and embedding identity."""
+        scope_clause = ""
+        params: list[Any] = [expected_provider, expected_embedding_identity]
+        if required_consent_scope is not None:
+            scope_clause = "AND pc.consent_scope = ?"
+            params.append(required_consent_scope)
+
         with self._connection() as connection:
             rows = connection.execute(
-                """
+                f"""
                 SELECT
                     ch.id AS point_id,
                     ch.document_id AS document_id,
@@ -551,9 +607,10 @@ class SQLiteDatabase:
                 WHERE d.status = 'ready'
                   AND pc.granted = 1
                   AND ch.embedding_identity = ?
+                  {scope_clause}
                 ORDER BY d.id ASC, ch.chunk_index ASC
                 """,
-                (expected_provider, expected_embedding_identity),
+                params,
             ).fetchall()
 
         eligible: dict[str, IndexedChunkMetadata] = {}
@@ -578,13 +635,20 @@ class SQLiteDatabase:
         *,
         expected_provider: str = "gemini",
         expected_embedding_identity: str = "gemini:gemini-embedding-2:1536",
+        required_consent_scope: str | None = None,
     ) -> dict[str, IndexedChunkMetadata]:
-        """Re-validate eligibility, provider consent, and embedding identity for point IDs."""
+        """Re-validate eligibility, provider consent, scope, and embedding identity for point IDs."""
         unique_ids = [pid for pid in dict.fromkeys(point_ids) if isinstance(pid, str) and pid]
         if not unique_ids:
             return {}
 
         placeholders = ", ".join("?" for _ in unique_ids)
+        scope_clause = ""
+        params: list[Any] = [expected_provider, *unique_ids, expected_embedding_identity]
+        if required_consent_scope is not None:
+            scope_clause = "AND pc.consent_scope = ?"
+            params.append(required_consent_scope)
+
         with self._connection() as connection:
             rows = connection.execute(
                 f"""
@@ -604,8 +668,9 @@ class SQLiteDatabase:
                   AND d.status = 'ready'
                   AND pc.granted = 1
                   AND ch.embedding_identity = ?
+                  {scope_clause}
                 """,
-                (expected_provider, *unique_ids, expected_embedding_identity),
+                params,
             ).fetchall()
 
         eligible: dict[str, IndexedChunkMetadata] = {}
