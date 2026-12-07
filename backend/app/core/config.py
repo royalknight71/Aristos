@@ -1,3 +1,4 @@
+import math
 from functools import lru_cache
 from pathlib import Path
 
@@ -6,6 +7,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DATABASE_PATH = BACKEND_ROOT / "data" / "aristos.db"
+VALID_GENERATION_THINKING_LEVELS = frozenset({"minimal", "low", "medium", "high"})
 
 
 class Settings(BaseSettings):
@@ -43,6 +45,16 @@ class Settings(BaseSettings):
     retrieval_max_top_k: int = 10
     retrieval_max_question_length: int = 2000
 
+    # Grounded generation settings (Day 5)
+    generation_model: str = "gemini-3.5-flash-lite"
+    generation_max_context_tokens: int = 6000
+    generation_max_output_tokens: int = 1600
+    generation_timeout_seconds: float = 30.0
+    generation_budget_seconds: float = 60.0
+    generation_max_retries: int = 1
+    generation_temperature: float = 0.1
+    generation_thinking_level: str = "low"
+
     @field_validator("tokenizer_encoding", mode="before", check_fields=False)
     @classmethod
     def set_default_tokenizer_encoding(cls, v: str | None) -> str:
@@ -73,6 +85,30 @@ class Settings(BaseSettings):
     def set_default_collection(cls, v: str | None) -> str:
         return v or "aristos_chunks_gemini_v2"
 
+    @field_validator("generation_model", mode="before", check_fields=False)
+    @classmethod
+    def set_default_generation_model(cls, v: str | None) -> str:
+        if isinstance(v, str):
+            cleaned = v.strip()
+            return cleaned or "gemini-3.5-flash-lite"
+        return v or "gemini-3.5-flash-lite"
+
+    @field_validator("generation_thinking_level", mode="before", check_fields=False)
+    @classmethod
+    def validate_generation_thinking_level(cls, v: str | None) -> str:
+        if v is None:
+            return "low"
+        if not isinstance(v, str):
+            raise TypeError("generation_thinking_level must be a string")
+        cleaned = v.strip().lower()
+        if not cleaned:
+            return "low"
+        if cleaned not in VALID_GENERATION_THINKING_LEVELS:
+            raise ValueError(
+                "generation_thinking_level must be one of: minimal, low, medium, high"
+            )
+        return cleaned
+
     @field_validator("chunk_size_tokens")
     @classmethod
     def validate_chunk_size_tokens(cls, v: int) -> int:
@@ -97,6 +133,8 @@ class Settings(BaseSettings):
         "retrieval_min_top_k",
         "retrieval_max_top_k",
         "retrieval_max_question_length",
+        "generation_max_context_tokens",
+        "generation_max_output_tokens",
     )
     @classmethod
     def validate_positive_ints(cls, v: int) -> int:
@@ -114,18 +152,30 @@ class Settings(BaseSettings):
             )
         return self
 
-    @field_validator("gemini_timeout_seconds", "embedding_budget_seconds")
+    @field_validator(
+        "gemini_timeout_seconds",
+        "embedding_budget_seconds",
+        "generation_timeout_seconds",
+        "generation_budget_seconds",
+    )
     @classmethod
     def validate_positive_floats(cls, v: float) -> float:
-        if v <= 0:
-            raise ValueError("Timeout and budget values must be positive")
+        if not math.isfinite(v) or v <= 0:
+            raise ValueError("Timeout and budget values must be positive finite numbers")
         return v
 
-    @field_validator("gemini_max_retries")
+    @field_validator("generation_temperature")
+    @classmethod
+    def validate_generation_temperature(cls, v: float) -> float:
+        if not math.isfinite(v) or not (0.0 <= v <= 2.0):
+            raise ValueError("generation_temperature must be between 0.0 and 2.0")
+        return v
+
+    @field_validator("gemini_max_retries", "generation_max_retries")
     @classmethod
     def validate_non_negative_retries(cls, v: int) -> int:
         if v < 0:
-            raise ValueError("gemini_max_retries cannot be negative")
+            raise ValueError("Retry counts cannot be negative")
         return v
 
     @property
