@@ -1,123 +1,561 @@
-const capabilities = [
-  {
-    number: '01',
-    title: 'Find the signal',
-    description:
-      'Search across engineering documents with questions phrased in the language your team uses.',
-  },
-  {
-    number: '02',
-    title: 'See the evidence',
-    description:
-      'Trace every answer back to the passages and pages that support it.',
-  },
-  {
-    number: '03',
-    title: 'Know when to pause',
-    description:
-      'Get a clear abstention when the available material cannot support a reliable answer.',
-  },
-]
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import {
+  ApiError,
+  askQuestion,
+  deleteDocument,
+  fetchBackendHealth,
+  fetchDocuments,
+  fetchQdrantHealth,
+  grantDocumentConsent,
+  uploadDocument,
+} from './api/aristosApi'
+import { AppShell } from './components/AppShell'
+import { ChatWorkspace } from './components/ChatWorkspace'
+import { ConsentDialog } from './components/ConsentDialog'
+import { DeleteConfirmDialog } from './components/DeleteConfirmDialog'
+import { Sidebar } from './components/Sidebar'
+import { UploadDialog } from './components/UploadDialog'
+import type {
+  BackendHealthState,
+  ChatMessageItem,
+  DocumentItem,
+  QdrantHealthState,
+} from './types/aristos'
 
-function App() {
+function formatTimeLabel(): string {
+  const now = new Date()
+  return now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+}
+
+export function App() {
+  const drawerId = useId()
+  const menuButtonRef = useRef<HTMLButtonElement>(null)
+  const drawerCloseButtonRef = useRef<HTMLButtonElement>(null)
+
+  const refreshSeqRef = useRef(0)
+  const refreshAbortRef = useRef<AbortController | null>(null)
+  const chatSessionSeqRef = useRef(0)
+  const chatAbortRef = useRef<AbortController | null>(null)
+
+  const [documents, setDocuments] = useState<DocumentItem[]>([])
+  const [isLoadingDocuments, setIsLoadingDocuments] = useState(true)
+  const [documentsError, setDocumentsError] = useState<string | null>(null)
+  const [backendHealth, setBackendHealth] =
+    useState<BackendHealthState>('checking')
+  const [qdrantHealth, setQdrantHealth] =
+    useState<QdrantHealthState>('checking')
+
+  const [messages, setMessages] = useState<ChatMessageItem[]>([])
+  const [questionInput, setQuestionInput] = useState('')
+  const [isGenerating, setIsGenerating] = useState(false)
+
+  const [isDrawerOpen, setIsDrawerOpen] = useState(false)
+  const [isUploadOpen, setIsUploadOpen] = useState(false)
+  const [isUploading, setIsUploading] = useState(false)
+  const [uploadError, setUploadError] = useState<string | null>(null)
+
+  const [consentTargetDocId, setConsentTargetDocId] = useState<string | null>(null)
+  const [activeConsentDocId, setActiveConsentDocId] = useState<string | null>(null)
+  const [consentError, setConsentError] = useState<string | null>(null)
+
+  const [deleteTargetDocId, setDeleteTargetDocId] = useState<string | null>(null)
+  const [activeDeleteDocId, setActiveDeleteDocId] = useState<string | null>(null)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
+
+  const [statusBanner, setStatusBanner] = useState<{
+    text: string
+    tone: 'info' | 'error'
+  } | null>(null)
+
+  const refreshWorkspaceState = useCallback(async () => {
+    refreshAbortRef.current?.abort()
+    const controller = new AbortController()
+    refreshAbortRef.current = controller
+    const seq = ++refreshSeqRef.current
+
+    setIsLoadingDocuments(true)
+    setDocumentsError(null)
+    setBackendHealth((prev) => (prev === 'connected' ? 'connected' : 'checking'))
+    setQdrantHealth((prev) => (prev === 'connected' ? 'connected' : 'checking'))
+
+    const [healthResult, qdrantResult, docsResult] = await Promise.allSettled([
+      fetchBackendHealth(controller.signal),
+      fetchQdrantHealth(controller.signal),
+      fetchDocuments(controller.signal),
+    ])
+
+    if (controller.signal.aborted || seq !== refreshSeqRef.current) {
+      return
+    }
+
+    const backendOk =
+      healthResult.status === 'fulfilled' && healthResult.value.status === 'ok'
+    setBackendHealth(backendOk ? 'connected' : 'unavailable')
+
+    if (!backendOk) {
+      setQdrantHealth('unknown')
+    } else if (
+      qdrantResult.status === 'fulfilled' &&
+      qdrantResult.value.status === 'ok'
+    ) {
+      setQdrantHealth('connected')
+    } else {
+      setQdrantHealth('unavailable')
+    }
+
+    if (docsResult.status === 'fulfilled') {
+      setDocuments(docsResult.value.documents)
+      setDocumentsError(null)
+    } else {
+      const reason = docsResult.reason
+      if (reason instanceof ApiError && reason.kind === 'aborted') {
+        return
+      }
+      setDocumentsError(
+        reason instanceof Error
+          ? reason.message
+          : 'Unable to load documents from the backend.',
+      )
+    }
+
+    setIsLoadingDocuments(false)
+  }, [])
+
+  useEffect(() => {
+    void refreshWorkspaceState()
+    return () => {
+      refreshAbortRef.current?.abort()
+      chatAbortRef.current?.abort()
+    }
+  }, [refreshWorkspaceState])
+
+  const readyForQaDocs = useMemo(
+    () =>
+      documents.filter(
+        (doc) =>
+          doc.status === 'ready' &&
+          !doc.deletion_pending &&
+          !doc.requires_generation_consent,
+      ),
+    [documents],
+  )
+
+  const awaitingConsentDoc = useMemo(
+    () =>
+      documents.find(
+        (doc) => doc.status === 'awaiting_consent' && !doc.deletion_pending,
+      ) ?? null,
+    [documents],
+  )
+
+  const needsUpgradeDoc = useMemo(
+    () =>
+      documents.find(
+        (doc) =>
+          doc.status === 'ready' &&
+          !doc.deletion_pending &&
+          doc.requires_generation_consent,
+      ) ?? null,
+    [documents],
+  )
+
+  const consentTargetDoc = useMemo(
+    () => documents.find((doc) => doc.id === consentTargetDocId) ?? null,
+    [documents, consentTargetDocId],
+  )
+
+  const deleteTargetDoc = useMemo(
+    () => documents.find((doc) => doc.id === deleteTargetDocId) ?? null,
+    [documents, deleteTargetDocId],
+  )
+
+  const isGlobalBusy =
+    isUploading || activeConsentDocId !== null || activeDeleteDocId !== null
+
+  const chatDisabledReason = useMemo(() => {
+    if (backendHealth === 'checking') {
+      return 'Connecting to Aristos…'
+    }
+    if (backendHealth === 'unavailable') {
+      return 'Backend unavailable. Start the FastAPI server to ask questions.'
+    }
+    if (qdrantHealth === 'unavailable') {
+      return 'Search index unavailable. Start Qdrant to enable grounded answers.'
+    }
+    if (activeDeleteDocId !== null) {
+      return 'Document removal in progress…'
+    }
+    if (readyForQaDocs.length === 0) {
+      return 'Add a document and grant permission to start asking questions.'
+    }
+    return null
+  }, [backendHealth, qdrantHealth, activeDeleteDocId, readyForQaDocs.length])
+
+  const canSubmitQuestions =
+    backendHealth === 'connected' &&
+    qdrantHealth === 'connected' &&
+    activeDeleteDocId === null &&
+    readyForQaDocs.length > 0
+
+  const handleOpenUpload = useCallback(() => {
+    setIsDrawerOpen(false)
+    setUploadError(null)
+    setIsUploadOpen(true)
+  }, [])
+
+  const handleRequestConsent = useCallback((doc: DocumentItem) => {
+    setIsDrawerOpen(false)
+    setConsentError(null)
+    setConsentTargetDocId(doc.id)
+  }, [])
+
+  const handleRequestDelete = useCallback((doc: DocumentItem) => {
+    setIsDrawerOpen(false)
+    setDeleteError(null)
+    setDeleteTargetDocId(doc.id)
+  }, [])
+
+  const handleUploadFile = useCallback(
+    async (file: File) => {
+      if (isUploading) return
+      setIsUploading(true)
+      setUploadError(null)
+
+      try {
+        const result = await uploadDocument(file)
+        await refreshWorkspaceState()
+        setIsUploadOpen(false)
+        setStatusBanner({
+          text: `"${result.original_filename}" is uploaded. Review Gemini permission to prepare it for Q&A.`,
+          tone: 'info',
+        })
+        if (result.status === 'awaiting_consent') {
+          setConsentError(null)
+          setConsentTargetDocId(result.id)
+        }
+      } catch (error) {
+        if (error instanceof ApiError && error.kind === 'timeout') {
+          await refreshWorkspaceState()
+        }
+        setUploadError(
+          error instanceof Error ? error.message : 'Document upload failed.',
+        )
+      } finally {
+        setIsUploading(false)
+      }
+    },
+    [isUploading, refreshWorkspaceState],
+  )
+
+  const handleApproveConsent = useCallback(
+    async (doc: DocumentItem) => {
+      if (activeConsentDocId !== null) return
+      const isLegacyUpgrade =
+        doc.status === 'ready' && doc.requires_generation_consent
+
+      setActiveConsentDocId(doc.id)
+      setConsentError(null)
+
+      try {
+        const result = await grantDocumentConsent(doc.id, true)
+        await refreshWorkspaceState()
+        setConsentTargetDocId(null)
+        setStatusBanner({
+          text: isLegacyUpgrade
+            ? `"${result.original_filename}" is now enabled for Q&A answers.`
+            : `"${result.original_filename}" is ready for questions.`,
+          tone: 'info',
+        })
+      } catch (error) {
+        await refreshWorkspaceState()
+        setConsentError(
+          error instanceof Error
+            ? error.message
+            : 'Could not prepare this document right now.',
+        )
+      } finally {
+        setActiveConsentDocId(null)
+      }
+    },
+    [activeConsentDocId, refreshWorkspaceState],
+  )
+
+  const handleDeclineConsent = useCallback(
+    (doc: DocumentItem) => {
+      if (activeConsentDocId !== null) return
+      setConsentTargetDocId(null)
+      setConsentError(null)
+      setStatusBanner({
+        text: `Permission declined for "${doc.original_filename}". Nothing was sent to Gemini.`,
+        tone: 'info',
+      })
+    },
+    [activeConsentDocId],
+  )
+
+  const handleConfirmDelete = useCallback(
+    async (doc: DocumentItem) => {
+      if (activeDeleteDocId !== null) return
+      setActiveDeleteDocId(doc.id)
+      setDeleteError(null)
+
+      // Invalidate current in-memory conversation and any pending chat request on confirmed deletion
+      chatSessionSeqRef.current += 1
+      chatAbortRef.current?.abort()
+      setIsGenerating(false)
+      setMessages([])
+
+      try {
+        await deleteDocument(doc.id)
+        setDeleteTargetDocId(null)
+        await refreshWorkspaceState()
+        setStatusBanner({
+          text: `Removed "${doc.original_filename}" and started a fresh chat.`,
+          tone: 'info',
+        })
+      } catch (error) {
+        await refreshWorkspaceState()
+        const message =
+          error instanceof Error
+            ? error.message
+            : 'Could not finish removing this document. Try again from the library.'
+        setDeleteError(message)
+        setStatusBanner({
+          text: message,
+          tone: 'error',
+        })
+      } finally {
+        setActiveDeleteDocId(null)
+      }
+    },
+    [activeDeleteDocId, refreshWorkspaceState],
+  )
+
+  const handleSubmitQuestion = useCallback(
+    async (overrideQuestion?: string) => {
+      const text = (overrideQuestion ?? questionInput).trim()
+      if (!text || isGenerating || !canSubmitQuestions) return
+
+      const sessionSeq = chatSessionSeqRef.current
+      chatAbortRef.current?.abort()
+      const controller = new AbortController()
+      chatAbortRef.current = controller
+
+      const timestamp = formatTimeLabel()
+      const userMessageId = `msg-user-${Date.now()}`
+      const assistantMessageId = `msg-assistant-${Date.now() + 1}`
+
+      setQuestionInput('')
+      setIsGenerating(true)
+
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: userMessageId,
+          role: 'user',
+          content: text,
+          createdAtLabel: timestamp,
+        },
+        {
+          id: assistantMessageId,
+          role: 'assistant',
+          content: '',
+          createdAtLabel: timestamp,
+          isLoading: true,
+        },
+      ])
+
+      try {
+        const response = await askQuestion(text, 5, controller.signal)
+        if (controller.signal.aborted || sessionSeq !== chatSessionSeqRef.current) {
+          return
+        }
+
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === assistantMessageId
+              ? {
+                  ...msg,
+                  content: response.answer,
+                  status: response.status,
+                  citations: response.citations,
+                  isLoading: false,
+                  createdAtLabel: formatTimeLabel(),
+                }
+              : msg,
+          ),
+        )
+      } catch (error) {
+        if (
+          controller.signal.aborted ||
+          sessionSeq !== chatSessionSeqRef.current ||
+          (error instanceof ApiError && error.kind === 'aborted')
+        ) {
+          return
+        }
+
+        const errorMessage =
+          error instanceof Error
+            ? error.message
+            : 'Failed to generate a grounded answer.'
+
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === assistantMessageId
+              ? {
+                  ...msg,
+                  isLoading: false,
+                  errorMessage,
+                  createdAtLabel: formatTimeLabel(),
+                }
+              : msg,
+          ),
+        )
+        setQuestionInput((current) => (current.trim().length === 0 ? text : current))
+      } finally {
+        if (sessionSeq === chatSessionSeqRef.current) {
+          setIsGenerating(false)
+        }
+      }
+    },
+    [canSubmitQuestions, isGenerating, questionInput],
+  )
+
+  const handleResetChat = useCallback(() => {
+    chatSessionSeqRef.current += 1
+    chatAbortRef.current?.abort()
+    setIsGenerating(false)
+    setMessages([])
+  }, [])
+
   return (
-    <main className="min-h-screen overflow-hidden bg-[#f6f7f4] text-[#17231f]">
-      <div className="mx-auto flex min-h-screen max-w-7xl flex-col px-6 sm:px-10">
-        <header className="flex items-center justify-between border-b border-[#dce2dc] py-6">
-          <a className="flex items-center gap-3" href="#home" aria-label="Aristos home">
-            <span className="grid size-9 place-items-center rounded-xl bg-[#193d34] text-sm font-semibold text-white">
-              A
-            </span>
-            <span className="text-sm font-semibold tracking-[0.12em]">ARISTOS</span>
-          </a>
-          <span className="rounded-full border border-[#cbd6ce] px-3 py-1.5 text-xs font-medium text-[#53675e]">
-            Early development
-          </span>
-        </header>
-
-        <section
-          id="home"
-          className="relative grid flex-1 items-center gap-16 py-20 lg:grid-cols-[1.1fr_0.9fr] lg:py-28"
-        >
-          <div className="relative z-10 max-w-2xl">
-            <p className="mb-7 flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#52766a]">
-              <span className="size-1.5 rounded-full bg-[#78a68f]" />
-              Engineering knowledge, connected
-            </p>
-            <h1 className="text-5xl font-medium leading-[1.08] tracking-[-0.055em] sm:text-6xl lg:text-7xl">
-              Answers grounded in <span className="text-[#648274]">your work.</span>
-            </h1>
-            <p className="mt-7 max-w-xl text-base leading-7 text-[#58665f] sm:text-lg sm:leading-8">
-              Aristos is being built to help engineering teams find trusted answers in their
-              technical knowledge, with sources close at hand.
-            </p>
-            <a
-              className="mt-10 inline-flex items-center gap-3 rounded-lg bg-[#193d34] px-5 py-3.5 text-sm font-medium text-white transition hover:bg-[#285748] focus:outline-none focus:ring-2 focus:ring-[#78a68f] focus:ring-offset-2"
-              href="#how-it-works"
+    <>
+      <AppShell
+        drawerId={drawerId}
+        isDrawerOpen={isDrawerOpen}
+        onCloseDrawer={() => setIsDrawerOpen(false)}
+        sidebar={
+          <Sidebar
+            documents={documents}
+            isLoadingDocuments={isLoadingDocuments}
+            documentsError={documentsError}
+            backendHealth={backendHealth}
+            qdrantHealth={qdrantHealth}
+            isGlobalBusy={isGlobalBusy}
+            activeConsentDocId={activeConsentDocId}
+            activeDeleteDocId={activeDeleteDocId}
+            onOpenUpload={handleOpenUpload}
+            onRefresh={() => void refreshWorkspaceState()}
+            onRequestConsent={handleRequestConsent}
+            onRetryDocument={handleRequestConsent}
+            onRequestDelete={handleRequestDelete}
+          />
+        }
+        mobileDrawerSidebar={
+          <Sidebar
+            documents={documents}
+            isLoadingDocuments={isLoadingDocuments}
+            documentsError={documentsError}
+            backendHealth={backendHealth}
+            qdrantHealth={qdrantHealth}
+            isGlobalBusy={isGlobalBusy}
+            activeConsentDocId={activeConsentDocId}
+            activeDeleteDocId={activeDeleteDocId}
+            isMobileDrawer
+            closeButtonRef={drawerCloseButtonRef}
+            onCloseDrawer={() => setIsDrawerOpen(false)}
+            onOpenUpload={handleOpenUpload}
+            onRefresh={() => void refreshWorkspaceState()}
+            onRequestConsent={handleRequestConsent}
+            onRetryDocument={handleRequestConsent}
+            onRequestDelete={handleRequestDelete}
+          />
+        }
+      >
+        <div className="flex h-full min-h-0 flex-col">
+          {statusBanner ? (
+            <div
+              role={statusBanner.tone === 'error' ? 'alert' : 'status'}
+              aria-live="polite"
+              className={`flex items-center justify-between gap-3 border-b px-4 py-2 text-xs sm:px-6 ${
+                statusBanner.tone === 'error'
+                  ? 'border-[#E4898B]/30 bg-[#E4898B]/10 text-[#E4898B]'
+                  : 'border-[#F2F3EB]/8 bg-[#212622] text-[#F2F3EB]'
+              }`}
             >
-              Explore the approach
-              <span aria-hidden="true">↗</span>
-            </a>
-            <p className="mt-5 text-xs text-[#7a8981]">A project in active development</p>
-          </div>
-
-          <div className="relative mx-auto w-full max-w-md lg:mr-5">
-            <div className="absolute -inset-8 rounded-full bg-[#dfe9e1] blur-3xl" />
-            <div className="relative rounded-2xl border border-[#dce3dc] bg-white/90 p-5 shadow-[0_24px_70px_-36px_rgba(28,55,43,0.32)] sm:p-7">
-              <div className="flex items-center justify-between border-b border-[#edf0ec] pb-4">
-                <div>
-                  <p className="text-xs font-medium text-[#7e8a83]">ENGINEERING LIBRARY</p>
-                  <p className="mt-1 text-sm font-semibold">A question, with context</p>
-                </div>
-                <span className="grid size-9 place-items-center rounded-full bg-[#edf4ef] text-[#52766a]" aria-hidden="true">
-                  ✳
-                </span>
-              </div>
-              <div className="mt-6 rounded-xl bg-[#f4f7f3] p-4 text-sm leading-6 text-[#31423a]">
-                What should we check before a service rollout?
-              </div>
-              <div className="mt-5 flex gap-3">
-                <span className="mt-1 size-2 shrink-0 rounded-full bg-[#78a68f]" />
-                <div>
-                  <p className="text-sm leading-6 text-[#526158]">
-                    A grounded answer can bring the relevant runbook steps together and show
-                    where each detail came from.
-                  </p>
-                  <div className="mt-4 rounded-lg border border-[#dce7df] bg-[#fbfcfa] p-3">
-                    <p className="text-[10px] font-semibold uppercase tracking-[0.15em] text-[#668473]">
-                      Example source
-                    </p>
-                    <p className="mt-1.5 text-xs font-medium text-[#344b40]">
-                      Release readiness runbook <span className="text-[#84958b]">· p. 12</span>
-                    </p>
-                  </div>
-                </div>
-              </div>
-              <p className="mt-5 border-t border-[#edf0ec] pt-4 text-[11px] text-[#88938d]">
-                Illustrative preview · not a live product
-              </p>
+              <span className="min-w-0 truncate">{statusBanner.text}</span>
+              <button
+                type="button"
+                onClick={() => setStatusBanner(null)}
+                aria-label="Dismiss notification"
+                className="shrink-0 rounded-md px-2 py-0.5 text-[11px] text-[#96A29A] transition-colors hover:text-[#F2F3EB]"
+              >
+                Dismiss
+              </button>
             </div>
-          </div>
-        </section>
+          ) : null}
 
-        <section id="how-it-works" className="border-t border-[#dce2dc] py-12 sm:py-14">
-          <div className="grid gap-8 sm:grid-cols-3 sm:gap-10">
-            {capabilities.map((item) => (
-              <article key={item.number}>
-                <p className="text-xs font-semibold tracking-[0.14em] text-[#82968a]">{item.number}</p>
-                <h2 className="mt-3 text-base font-semibold">{item.title}</h2>
-                <p className="mt-2 max-w-sm text-sm leading-6 text-[#68756e]">{item.description}</p>
-              </article>
-            ))}
+          <div className="min-h-0 flex-1">
+            <ChatWorkspace
+              messages={messages}
+              questionInput={questionInput}
+              isGenerating={isGenerating}
+              backendHealth={backendHealth}
+              qdrantHealth={qdrantHealth}
+              readyForQaCount={readyForQaDocs.length}
+              awaitingConsentDoc={awaitingConsentDoc}
+              needsUpgradeDoc={needsUpgradeDoc}
+              canSubmitQuestions={canSubmitQuestions}
+              disabledReason={chatDisabledReason}
+              isSidebarDrawerOpen={isDrawerOpen}
+              drawerId={drawerId}
+              menuButtonRef={menuButtonRef}
+              onOpenSidebarDrawer={() => setIsDrawerOpen(true)}
+              onOpenUpload={handleOpenUpload}
+              onReviewPendingConsent={handleRequestConsent}
+              onQuestionChange={setQuestionInput}
+              onSubmitQuestion={(q) => void handleSubmitQuestion(q)}
+              onResetChat={handleResetChat}
+            />
           </div>
-        </section>
+        </div>
+      </AppShell>
 
-        <footer className="flex flex-col gap-2 border-t border-[#dce2dc] py-5 text-xs text-[#849087] sm:flex-row sm:items-center sm:justify-between">
-          <span>Aristos — Engineering Knowledge Copilot</span>
-          <span>Planned capabilities · implementation in progress</span>
-        </footer>
-      </div>
-    </main>
+      <UploadDialog
+        open={isUploadOpen}
+        isUploading={isUploading}
+        uploadError={uploadError}
+        onClose={() => setIsUploadOpen(false)}
+        onUploadFile={(file) => void handleUploadFile(file)}
+      />
+
+      <ConsentDialog
+        document={consentTargetDoc}
+        isSubmitting={activeConsentDocId !== null}
+        consentError={consentError}
+        onClose={() => {
+          if (activeConsentDocId === null) {
+            setConsentTargetDocId(null)
+            setConsentError(null)
+          }
+        }}
+        onApprove={(doc) => void handleApproveConsent(doc)}
+        onDecline={handleDeclineConsent}
+      />
+
+      <DeleteConfirmDialog
+        document={deleteTargetDoc}
+        isDeleting={activeDeleteDocId !== null}
+        errorMessage={deleteError}
+        onClose={() => {
+          if (activeDeleteDocId === null) {
+            setDeleteTargetDocId(null)
+            setDeleteError(null)
+          }
+        }}
+        onConfirmDelete={(doc) => void handleConfirmDelete(doc)}
+      />
+    </>
   )
 }
 
