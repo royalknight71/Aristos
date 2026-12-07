@@ -125,11 +125,14 @@ def delete_document_points(
     client: QdrantClient,
     settings: Settings,
     document_id: str,
+    *,
+    collection_name: str | None = None,
 ) -> None:
     """Delete all Qdrant points matching ``document_id`` and wait for completion."""
     if not document_id:
         raise ValueError("document_id must not be empty")
 
+    target_collection = collection_name or settings.qdrant_collection
     selector = FilterSelector(
         filter=Filter(
             must=[
@@ -142,7 +145,7 @@ def delete_document_points(
     )
     try:
         result = client.delete(
-            collection_name=settings.qdrant_collection,
+            collection_name=target_collection,
             points_selector=selector,
             wait=True,
         )
@@ -160,6 +163,42 @@ def delete_document_points(
     delete_status = getattr(result, "status", None)
     if isinstance(delete_status, UpdateStatus) and delete_status != UpdateStatus.COMPLETED:
         raise QdrantIntegrationError("Vector store cleanup did not complete")
+
+
+def delete_document_points_if_collection_exists(
+    client: QdrantClient,
+    settings: Settings,
+    document_id: str,
+    *,
+    collection_name: str | None = None,
+) -> None:
+    """Delete document-scoped points when the target collection exists without creating/dropping collections."""
+    if not document_id:
+        raise ValueError("document_id must not be empty")
+
+    target_collection = collection_name or settings.qdrant_collection
+    try:
+        exists = client.collection_exists(target_collection)
+    except (
+        UnexpectedResponse,
+        ResponseHandlingException,
+        httpx.HTTPError,
+        OSError,
+        RuntimeError,
+        TimeoutError,
+        ValueError,
+    ) as exc:
+        raise QdrantIntegrationError("Vector store is unavailable") from exc
+
+    if not exists:
+        return
+
+    delete_document_points(
+        client,
+        settings,
+        document_id,
+        collection_name=target_collection,
+    )
 
 
 def upsert_points(

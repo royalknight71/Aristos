@@ -1,21 +1,126 @@
 @import 'tailwindcss';
 
 :root {
-  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  color-scheme: dark;
+  --aristos-bg-main: #171918;
+  --aristos-bg-sidebar: #111312;
+  --aristos-bg-surface: #212622;
+  --aristos-bg-surface-hover: #282E29;
+  --aristos-accent: #BDE8CF;
+  --aristos-accent-hover: #CEEFE0;
+  --aristos-text-primary: #F2F3EB;
+  --aristos-text-secondary: #96A29A;
+  --aristos-warning: #E2BE7D;
+  --aristos-error: #E4898B;
+  --aristos-border: rgba(242, 243, 235, 0.08);
+  --aristos-border-strong: rgba(242, 243, 235, 0.15);
+
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  font-optical-sizing: auto;
 }
 
 html {
-  min-width: 320px;
-  scroll-behavior: smooth;
+  min-inline-size: 320px;
+  background-color: var(--aristos-bg-main);
+  color: var(--aristos-text-primary);
 }
 
 body {
-  min-width: 320px;
-  min-height: 100vh;
+  min-inline-size: 320px;
+  min-block-size: 100dvh;
   margin: 0;
+  background-color: var(--aristos-bg-main);
+  color: var(--aristos-text-primary);
+}
+
+/* Accessible high-contrast focus ring for keyboard navigation */
+:where(a:any-link, button, input, textarea, select, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--aristos-accent);
+  outline-offset: 2px;
+}
+
+/* Scroll containment and backdrop styling for native modal <dialog> elements */
+dialog.aristos-modal {
+  margin: auto;
+  max-inline-size: min(33rem, calc(100dvw - 2rem));
+  max-block-size: calc(100dvh - 2rem);
+  inline-size: 100%;
+  padding: 0;
+  border: 1px solid var(--aristos-border-strong);
+  border-radius: 1rem;
+  background-color: var(--aristos-bg-surface);
+  color: var(--aristos-text-primary);
+  box-shadow: 0 28px 72px -18px rgba(0, 0, 0, 0.72);
+}
+
+dialog.aristos-modal:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.aristos-modal::backdrop {
+  background-color: rgba(11, 13, 12, 0.76);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Mobile navigation drawer built with native modal <dialog> */
+dialog.aristos-drawer {
+  inset: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  inline-size: min(20rem, 86dvw);
+  max-inline-size: none;
+  block-size: 100svh;
+  max-block-size: none;
+  background-color: var(--aristos-bg-sidebar);
+  color: var(--aristos-text-primary);
+  border-inline-end: 1px solid var(--aristos-border-strong);
+  box-shadow: 20px 0 54px rgba(0, 0, 0, 0.65);
+}
+
+dialog.aristos-drawer:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.aristos-drawer::backdrop {
+  background-color: rgba(11, 13, 12, 0.72);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Subtle custom scrollbars for contained regions */
+.aristos-scroll {
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(150, 162, 154, 0.28) transparent;
+}
+
+/* Visually hidden utility for screen readers and skip links */
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

@@ -2,6 +2,7 @@ import json
 import logging
 import sqlite3
 import uuid
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, UploadFile, status
@@ -15,6 +16,7 @@ from app.integrations.gemini import embed_texts
 from app.integrations.qdrant_ops import (
     QdrantIntegrationError,
     delete_document_points,
+    delete_document_points_if_collection_exists,
     ensure_collection,
     upsert_points,
 )
@@ -22,17 +24,70 @@ from app.storage.database import (
     CONSENT_SCOPE_EMBEDDING_AND_GENERATION,
     SQLiteDatabase,
 )
-from app.storage.file_store import resolve_storage_path
+from app.storage.file_store import delete_file, resolve_storage_path
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/documents", tags=["documents"])
+
+LEGACY_QDRANT_COLLECTION = "aristos_chunks"
 
 
 class DocumentResponse(BaseModel):
     id: str
     original_filename: str
     status: str
+
+
+class DocumentListItem(BaseModel):
+    id: str
+    original_filename: str
+    file_type: str
+    status: str
+    created_at: str | None = None
+    consent_granted_at: str | None = None
+    consent_scope: str | None = None
+    requires_generation_consent: bool
+    chunk_count: int
+    deletion_pending: bool = False
+
+
+class DocumentListResponse(BaseModel):
+    documents: list[DocumentListItem]
+
+
+class DeleteDocumentResponse(BaseModel):
+    id: str
+    deleted: bool
+
+
+def _extract_file_type(filename: str) -> str:
+    ext = Path(filename).suffix.lstrip(".").lower()
+    return ext if ext in {"pdf", "txt", "md"} else "file"
+
+
+@router.get("/", response_model=DocumentListResponse)
+def list_documents(request: Request) -> DocumentListResponse:
+    """Return persisted documents without filesystem paths, raw vectors, or external calls."""
+    settings = getattr(request.app.state, "settings", None) or get_settings()
+    db: SQLiteDatabase = request.app.state.database
+    rows = db.list_documents(expected_provider=settings.embedding_provider)
+    items = [
+        DocumentListItem(
+            id=row["id"],
+            original_filename=row["original_filename"],
+            file_type=_extract_file_type(row["original_filename"]),
+            status=row["status"],
+            created_at=row["created_at"],
+            consent_granted_at=row["consent_granted_at"],
+            consent_scope=row["consent_scope"],
+            requires_generation_consent=row["requires_generation_consent"],
+            chunk_count=row["chunk_count"],
+            deletion_pending=row["deletion_pending"],
+        )
+        for row in rows
+    ]
+    return DocumentListResponse(documents=items)
 
 
 @router.post("/", response_model=DocumentResponse)
@@ -72,6 +127,12 @@ def give_consent(document_id: str, consent: ConsentRequest, request: Request):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Document not found",
+        )
+
+    if db.is_deletion_pending(document_id):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Document deletion is in progress",
         )
 
     current_status = doc["status"]
@@ -159,6 +220,11 @@ def give_consent(document_id: str, consent: ConsentRequest, request: Request):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Document not found",
+            )
+        if db.is_deletion_pending(document_id):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Document deletion is in progress",
             )
         return {
             "id": document_id,
@@ -263,3 +329,68 @@ def give_consent(document_id: str, consent: ConsentRequest, request: Request):
         "original_filename": doc["original_filename"],
         "status": "ready",
     }
+
+
+@router.delete("/{document_id}", response_model=DeleteDocumentResponse)
+def delete_document(document_id: str, request: Request) -> DeleteDocumentResponse:
+    """Safely delete one document across SQLite, Qdrant, and local file storage.
+
+    Marks the document ineligible in SQLite before external cleanup begins so
+    partial failures cannot leave deleted evidence searchable or re-indexable,
+    while preserving metadata for idempotent cleanup retries.
+    """
+    settings = getattr(request.app.state, "settings", None) or get_settings()
+    db: SQLiteDatabase = request.app.state.database
+    qdrant_client = request.app.state.qdrant_client
+
+    outcome, doc = db.claim_for_deletion(document_id)
+    if outcome == "not_found" or doc is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        )
+    if outcome == "conflict_active":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Document cannot be deleted while processing or embedding",
+        )
+
+    try:
+        resolve_storage_path(doc["storage_key"], settings=settings)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Document storage location is invalid",
+        ) from exc
+
+    try:
+        delete_document_points_if_collection_exists(qdrant_client, settings, document_id)
+        if settings.qdrant_collection != LEGACY_QDRANT_COLLECTION:
+            delete_document_points_if_collection_exists(
+                qdrant_client,
+                settings,
+                document_id,
+                collection_name=LEGACY_QDRANT_COLLECTION,
+            )
+    except QdrantIntegrationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"{exc}; retry document deletion",
+        ) from exc
+
+    try:
+        delete_file(doc["storage_key"], settings=settings)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Document storage location is invalid",
+        ) from exc
+    except OSError as exc:
+        logger.exception("Failed to delete local file for document %s", document_id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Stored file cleanup failed; retry document deletion",
+        ) from exc
+
+    db.delete_document_records(document_id)
+    return DeleteDocumentResponse(id=document_id, deleted=True)

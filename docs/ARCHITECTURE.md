@@ -4,9 +4,9 @@
 
 Aristos is a single-user Engineering Knowledge Copilot. The MVP accepts PDF, TXT, and Markdown documents; requires explicit user consent before external AI processing; lets the user ask questions; retrieves relevant passages; and generates grounded answers with backend-validated citations while abstaining when evidence is insufficient.
 
-**Current status (Days 1–5 Backend Grounded Answer Generation complete; Day 6 frontend integration is the next milestone):**
-- **Implemented:** FastAPI modular monolith, health endpoints (`GET /health`, `GET /health/qdrant`), document upload and validation (`POST /documents/`), local source-file persistence, SQLite metadata (`documents`, `consents`, `provider_consents` with `consent_scope`, `chunks`), explicit Gemini consent (`embedding_and_generation` scope) and synchronous ingestion (`POST /documents/{document_id}/consent`), `cl100k_base` tokenization and page-aware chunking, Google Gemini `gemini-embedding-2` (`1536` dims via `google-genai`), versioned Qdrant `aristos_chunks_gemini_v2` indexing (Cosine), crash/retry recovery, legacy OpenAI exclusion/re-consent migration, document-scoped Qdrant cleanup on retry, read-only semantic retrieval (`POST /retrieval/search`), and grounded answer generation (`POST /chat/ask` via `gemini-3.5-flash-lite` with bounded `6,000`-token context, structured JSON output, backend citation validation, full supplied-evidence pre/post SQLite revalidation, and fail-closed abstention).
-- **Planned (Days 6–7):** Day 6 React frontend integration (disclosing Gemini embedding + generation consent before obtaining consent) and document-deletion API lifecycle, followed by Day 7 final end-to-end review.
+**Current status (Days 1–6 Full-Stack Integration & Automated Tests complete; Day 7 integration review is next):**
+- **Implemented:** FastAPI modular monolith, health endpoints (`GET /health`, `GET /health/qdrant`), document listing (`GET /documents/`), document upload and validation (`POST /documents/`), local source-file persistence, SQLite metadata (`documents`, `document_lifecycle`, `consents`, `provider_consents` with `consent_scope`, `chunks`), explicit Gemini consent (`embedding_and_generation` scope) and synchronous ingestion (`POST /documents/{document_id}/consent`), safe document deletion (`DELETE /documents/{document_id}`), `cl100k_base` tokenization and page-aware chunking, Google Gemini `gemini-embedding-2` (`1536` dims via `google-genai`), versioned Qdrant `aristos_chunks_gemini_v2` indexing (Cosine), crash/retry recovery, legacy OpenAI exclusion/re-consent migration, document-scoped Qdrant cleanup on retry/deletion, read-only semantic retrieval (`POST /retrieval/search`), grounded answer generation (`POST /chat/ask` via `gemini-3.5-flash-lite` with bounded `6,000`-token context, structured JSON output, backend citation validation, full supplied-evidence pre/post SQLite revalidation, and fail-closed abstention), and the React 19 / TypeScript / Tailwind CSS v4 / Vite 8 frontend integrated via `/api` proxy (`27` Vitest + React Testing Library tests).
+- **Planned (Day 7):** Final end-to-end review plus remaining manual browser verification of responsive layout and UI-driven deletion.
 
 ## 2. Architecture at a glance
 
@@ -64,11 +64,9 @@ backend/app/
   main.py              # FastAPI app factory and lifespan startup/shutdown
 ```
 
-Planned features (full React frontend workflow and Day 6 document deletion endpoint) are not yet implemented.
+Day 6 full-stack endpoints (`GET /documents/` and `DELETE /documents/{document_id}`) and the React frontend workflow (connected via Vite `/api` proxy in `frontend/vite.config.ts` and `frontend/src/api/aristosApi.ts`) are implemented.
 
 Routes handle HTTP input/output. Pydantic validates request and response boundaries. Services and integration modules isolate SQLite, local files, Qdrant, and Google Gemini operations. External clients (`QdrantClient`, `SQLiteDatabase`) are initialized and closed through the FastAPI `lifespan`, while synchronous `genai.Client` instances are created per embedding or generation operation with `GEMINI_API_KEY` and closed in `finally`. Configuration and provider secrets remain strictly server-side.
-
-The frontend remains a minimal scaffold until Day 6 frontend integration connects upload, consent, document listing/deletion, and question/answer views.
 
 ## 4. Document ingestion, provider consent, and Qdrant indexing
 
@@ -112,9 +110,16 @@ Approved lifecycle: `processing → awaiting_consent → embedding → ready` (o
 5. Call Gemini Developer API synchronously (`gemini-3.5-flash-lite`, `vertexai=False`, `response_mime_type="application/json"`, `response_json_schema=GENERATED_ANSWER_JSON_SCHEMA`, `temperature=0.1`, `max_output_tokens=1600`, `thinking_level=low`, `30s` request timeout, `60s` best-effort budget, at most `1` transient retry, external tools/search disabled). Reject blocked, truncated, oversized, empty, or malformed responses with HTTP `502` (or `429`/`504` for quota/timeout).
 6. Validate the structured JSON response with `GeneratedAnswerPayload`, reject uncited statements, empty answered responses, non-empty statements on `insufficient_evidence`, unknown source IDs, or invalid/malformed inline `[S...]` references, deduplicate citations, revalidate **all supplied chunks** (both cited and uncited) in SQLite post-generation (discarding the entire generated answer and failing closed to `insufficient_evidence` with `citations=[]` if any supplied source became ineligible during generation), and construct `Citation` entries exclusively from authoritative backend metadata and original chunk text for cited sources only.
 
-## 6. Planned deletion and failure handling (Day 6 — not implemented as an HTTP endpoint)
+## 6. Document listing and safe deletion (Day 6B)
 
-The reusable Qdrant helper `delete_document_points()` (`integrations/qdrant_ops.py`) already implements exact `document_id` payload-filtered deletion with `wait=True`. Full user-triggered deletion (marking the document unavailable in SQLite, removing its Qdrant points, deleting the local file, and surfacing partial cleanup failures for retry) remains planned for Day 6.
+`GET /documents/` returns deterministic, path-free SQLite document metadata (`id`, `original_filename`, `file_type`, `status`, `created_at`, `consent_granted_at`, `consent_scope`, `requires_generation_consent`, `chunk_count`, and `deletion_pending`) without calling Gemini or mutating Qdrant.
+
+`DELETE /documents/{document_id}` coordinates safe document-scoped removal:
+1. `claim_for_deletion()` rejects missing (`404`) or actively `processing`/`embedding` (`409`) documents, then atomically sets `status='failed'` and `document_lifecycle.deletion_requested_at` in one short SQLite transaction so the document is immediately excluded from retrieval, generation, and re-consent/re-indexing before external cleanup begins.
+2. `resolve_storage_path()` validates `storage_key` confinement under `upload_dir` before external deletion.
+3. `delete_document_points_if_collection_exists()` removes only points matching `document_id` (with `wait=True`) from `aristos_chunks_gemini_v2` and, if present, legacy `aristos_chunks`, without ever deleting or recreating collections.
+4. `delete_file()` removes the local source file (`missing_ok=True`), and `delete_document_records()` removes SQLite rows strictly scoped to `document_id` (preserving other documents and legacy orphan `consents` rows). Partial Qdrant (`502`) or local file (`500`) cleanup failures retain metadata with `deletion_pending=True` for idempotent retry.
+5. **Frontend conversation invalidation:** Upon confirmed deletion, the React UI immediately aborts pending `/chat/ask` requests and clears the in-memory conversation before sending `DELETE /documents/{document_id}` so partial cleanup failures cannot leave answers from ineligible documents visible.
 
 API errors must remain consistent and must not expose stack traces, secrets, full provider responses, or document text.
 
@@ -126,13 +131,13 @@ Under Google Gemini's free tier, submitted document chunks (for embeddings and a
 
 ## 8. Testing, verification, and known limitations
 
-**Verified (Day 5 Backend Complete — Post-Correction Regression Verification & Prior Live Smoke Verification):**
-- **Ruff (`.\.venv\Scripts\python.exe -m ruff check app tests scripts`):** `All checks passed!` (verified post-correction).
-- **pytest (`.\.venv\Scripts\python.exe -m pytest -p no:cacheprovider --basetemp=.\.pytest_tmp -v -rs`):** `193 passed, 1 skipped` (verified post-correction; zero warnings; automated tests mock Gemini to conserve free-tier quota, never in production code).
-- **Dependency lock (`uv lock --check`):** Passed (`Resolved 57 packages`, verified post-correction).
-- **Day 4 hybrid & live Gemini embedding smoke tests:** PASSED in Day 4 baseline (`smoke_test_retrieval_hybrid.py`, `smoke_test_gemini_live.py`).
-- **Day 5 hybrid RAG smoke test (`backend/scripts/smoke_test_rag_hybrid.py`):** PASSED against Docker Qdrant (`v1.20.0`) with mocked Gemini embeddings and generation (passed both before and after final P1/P3 corrections).
-- **Day 5 live Gemini RAG smoke test (`backend/scripts/smoke_test_rag_live.py`):** PASSED during the user's independent manual execution prior to these final P1/P3 corrections (real Gemini `gemini-embedding-2` embeddings, Docker Qdrant indexing/retrieval, and `gemini-3.5-flash-lite` grounded answer generation verified); not re-executed after final corrections to conserve free-tier quota.
+**Verified (Day 6 Complete — Mocked Backend & Frontend Regression Suites + Prior Live Q&A):**
+- **Backend Ruff (`.\.venv\Scripts\python.exe -m ruff check app tests scripts`):** `All checks passed!`.
+- **Backend pytest (`.\.venv\Scripts\python.exe -m pytest -p no:cacheprovider --basetemp=.\.pytest_tmp -v -rs`):** `202 passed, 1 skipped` (zero warnings; automated tests mock Gemini to conserve free-tier quota).
+- **Dependency lock (`uv lock --check`):** Passed (`Resolved 57 packages`).
+- **Frontend tests (`npm run test`):** `27 passed, 0 failed` (`vitest run` with React Testing Library and mocked `fetch`).
+- **Frontend typecheck & build (`npm run typecheck`, `npm run build`):** Passed (`tsc --noEmit` and `vite build`).
+- **Live & visual checks:** Live browser-based Gemini Q&A passed prior to Phase 6C.1 UI refinement, and the refined mint-green UI was visually approved; manual browser verification of responsive layouts and UI-driven deletion remains pending.
 
 **Known limitations:**
 1. Gemini free-tier rate/daily limits vary by project, and free-tier inputs (chunks, queries, and generation context) may be used by Google to improve products.
@@ -144,7 +149,8 @@ Under Google Gemini's free tier, submitted document chunks (for embeddings and a
 7. Citation validation verifies structural reference existence against supplied evidence, not mathematical semantic entailment; prompt-injection isolation does not provide absolute immunity.
 8. Existing development database `consents`-table foreign-key migration is blocked by a legacy orphan consent record, which is intentionally preserved without resetting the database.
 9. `test_symlink_escape_detection` skips on Windows when symlink creation privilege (`WinError 1314`) is absent.
-10. Day 6 React frontend integration remains pending; the UI is currently a minimal scaffold.
+10. Concurrent `DELETE /documents/{document_id}` calls for the same document both pass `claim_for_deletion()` because retries on `deletion_requested_at` are idempotent; external Qdrant (`wait=True`) and local file (`missing_ok=True`) cleanups are idempotent and accepted for this single-user MVP.
+11. Manual browser verification of responsive desktop/mobile layouts and UI-driven document deletion remains pending (live browser-based Gemini Q&A passed prior to Phase 6C.1 UI refinement, and the refined UI was visually approved).
 
 **Optional future improvements:**
 - Align request-schema bounds with `Settings` dynamically if looser `top_k` or question-length overrides are ever required.
@@ -156,7 +162,7 @@ Under Google Gemini's free tier, submitted document chunks (for embeddings and a
 3. **Day 3 — Synchronous ingestion (Complete):** extraction and 100k token limit, `cl100k_base` page-aware chunking (700/100), explicit consent, Qdrant indexing, retry/crash recovery, and hybrid integration verification.
 4. **Day 4 — Semantic retrieval & Gemini migration (Complete):** question validation, Google Gemini Developer API (`google-genai`, `gemini-embedding-2`, 1536 dims), asymmetric formatting, versioned `aristos_chunks_gemini_v2` isolation (Cosine), provider-scoped consent/identity checks, read-only vector retrieval, and live Docker Qdrant + Gemini verification.
 5. **Day 5 — Grounded answers (Backend Complete):** Gemini LLM answer generation (`POST /chat/ask`, `gemini-3.5-flash-lite`), `embedding_and_generation` consent scope, bounded context selection, structured JSON validation, backend-owned citations, full supplied-evidence post-generation revalidation, and fail-closed abstention (with prior hybrid and live RAG smoke passes plus post-correction mocked regression coverage).
-6. **Day 6 — Frontend integration, deletion & tests (Next milestone):** React frontend workflow (disclosing Gemini embedding + generation consent, upload, document list/deletion, and grounded answer/citation views), recoverable vector/source cleanup endpoint, and full lifecycle tests.
+6. **Day 6 — Frontend integration, lifecycle & tests (Complete):** React 19 / TypeScript / Tailwind CSS v4 / Vite 8 UI (disclosing Gemini embedding + generation consent, upload, document list/deletion, grounded `/chat/ask` & citation views, refined mint-green UX), `GET /documents/`, `DELETE /documents/{document_id}` with `document_lifecycle` safety and partial-failure retry, and automated backend (`202 passed`) + Vitest frontend (`27 passed`) test suites.
 7. **Day 7 — Integration and review (Planned):** exercise the full local workflow (including live Gemini), resolve MVP defects, check configuration and secret handling, document limitations, and review scope completion.
 
 ## 10. Explicit MVP exclusions

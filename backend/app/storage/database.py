@@ -44,6 +44,15 @@ CREATE TABLE IF NOT EXISTS {table_name} (
 )
 """
 
+_DOCUMENT_LIFECYCLE_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS {table_name} (
+    document_id TEXT PRIMARY KEY,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    deletion_requested_at TIMESTAMP,
+    FOREIGN KEY (document_id) REFERENCES documents(id)
+)
+"""
+
 
 @dataclass(frozen=True)
 class IndexedChunkMetadata:
@@ -143,6 +152,9 @@ class SQLiteDatabase:
             connection.execute(_CHUNKS_TABLE_SQL.format(table_name="chunks"))
             connection.execute(
                 _PROVIDER_CONSENTS_TABLE_SQL.format(table_name="provider_consents")
+            )
+            connection.execute(
+                _DOCUMENT_LIFECYCLE_TABLE_SQL.format(table_name="document_lifecycle")
             )
 
         self._ensure_foreign_keys()
@@ -272,6 +284,14 @@ class SQLiteDatabase:
                 """,
                 (document_id, original_filename, storage_key, status),
             )
+            connection.execute(
+                """
+                INSERT INTO document_lifecycle (document_id, created_at)
+                VALUES (?, CURRENT_TIMESTAMP)
+                ON CONFLICT(document_id) DO NOTHING
+                """,
+                (document_id,),
+            )
 
     def get_document(self, document_id: str) -> dict[str, str] | None:
         """Return a document's metadata or None when it does not exist."""
@@ -286,6 +306,69 @@ class SQLiteDatabase:
             ).fetchone()
 
         return dict(row) if row is not None else None
+
+    def is_deletion_pending(self, document_id: str) -> bool:
+        """Return True if deletion has been initiated for the given document."""
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT 1
+                FROM document_lifecycle
+                WHERE document_id = ? AND deletion_requested_at IS NOT NULL
+                """,
+                (document_id,),
+            ).fetchone()
+        return row is not None
+
+    def list_documents(self, *, expected_provider: str = "gemini") -> list[dict[str, Any]]:
+        """Return persisted documents in deterministic order without filesystem paths."""
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT
+                    d.id AS id,
+                    d.original_filename AS original_filename,
+                    d.status AS status,
+                    dl.created_at AS created_at,
+                    dl.deletion_requested_at AS deletion_requested_at,
+                    pc.granted AS provider_consent_granted,
+                    pc.granted_at AS consent_granted_at,
+                    pc.consent_scope AS consent_scope,
+                    COALESCE(cc.chunk_count, 0) AS chunk_count
+                FROM documents d
+                LEFT JOIN document_lifecycle dl
+                  ON dl.document_id = d.id
+                LEFT JOIN provider_consents pc
+                  ON pc.document_id = d.id AND pc.provider = ?
+                LEFT JOIN (
+                    SELECT document_id, COUNT(*) AS chunk_count
+                    FROM chunks
+                    GROUP BY document_id
+                ) cc
+                  ON cc.document_id = d.id
+                ORDER BY COALESCE(dl.created_at, '') DESC, d.rowid DESC, d.id ASC
+                """,
+                (expected_provider,),
+            ).fetchall()
+
+        results: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            deletion_pending = item.pop("deletion_requested_at", None) is not None
+            consent_granted = bool(item.pop("provider_consent_granted", False))
+            consent_scope = item.get("consent_scope")
+            if not consent_granted:
+                consent_scope = None
+                item["consent_scope"] = None
+                item["consent_granted_at"] = None
+            item["deletion_pending"] = deletion_pending
+            item["requires_generation_consent"] = (
+                not deletion_pending
+                and item["status"] == "ready"
+                and (not consent_granted or consent_scope != CONSENT_SCOPE_EMBEDDING_AND_GENERATION)
+            )
+            results.append(item)
+        return results
 
     def upsert_consent(
         self,
@@ -502,7 +585,15 @@ class SQLiteDatabase:
         with self._connection() as connection:
             cursor = connection.execute(
                 """
-                UPDATE documents SET status = 'embedding' WHERE id = ? AND status = ?
+                UPDATE documents
+                SET status = 'embedding'
+                WHERE id = ?
+                  AND status = ?
+                  AND NOT EXISTS (
+                      SELECT 1 FROM document_lifecycle dl
+                      WHERE dl.document_id = documents.id
+                        AND dl.deletion_requested_at IS NOT NULL
+                  )
                 """,
                 (document_id, expected_current),
             )
@@ -545,6 +636,11 @@ class SQLiteDatabase:
                       ON pc.document_id = d.id AND pc.provider = ?
                     WHERE d.id = ?
                       AND d.status = 'ready'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM document_lifecycle dl
+                          WHERE dl.document_id = d.id
+                            AND dl.deletion_requested_at IS NOT NULL
+                      )
                       AND pc.granted = 1
                       AND EXISTS (
                           SELECT 1 FROM chunks ch
@@ -563,6 +659,11 @@ class SQLiteDatabase:
                       ON pc.document_id = d.id AND pc.provider = ?
                     WHERE d.id = ?
                       AND d.status = 'ready'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM document_lifecycle dl
+                          WHERE dl.document_id = d.id
+                            AND dl.deletion_requested_at IS NOT NULL
+                      )
                       AND pc.granted = 1
                       AND EXISTS (
                           SELECT 1 FROM chunks ch
@@ -605,6 +706,11 @@ class SQLiteDatabase:
                   ON pc.document_id = d.id AND pc.provider = ?
                 JOIN chunks ch ON ch.document_id = d.id
                 WHERE d.status = 'ready'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM document_lifecycle dl
+                      WHERE dl.document_id = d.id
+                        AND dl.deletion_requested_at IS NOT NULL
+                  )
                   AND pc.granted = 1
                   AND ch.embedding_identity = ?
                   {scope_clause}
@@ -666,6 +772,11 @@ class SQLiteDatabase:
                 JOIN chunks ch ON ch.document_id = d.id
                 WHERE ch.id IN ({placeholders})
                   AND d.status = 'ready'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM document_lifecycle dl
+                      WHERE dl.document_id = d.id
+                        AND dl.deletion_requested_at IS NOT NULL
+                  )
                   AND pc.granted = 1
                   AND ch.embedding_identity = ?
                   {scope_clause}
@@ -716,6 +827,11 @@ class SQLiteDatabase:
                 UPDATE documents
                 SET status = 'awaiting_consent'
                 WHERE status = 'ready'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM document_lifecycle dl
+                      WHERE dl.document_id = documents.id
+                        AND dl.deletion_requested_at IS NOT NULL
+                  )
                   AND (
                     NOT EXISTS (
                         SELECT 1 FROM provider_consents pc
@@ -755,6 +871,65 @@ class SQLiteDatabase:
                 raise ValueError(
                     f"Document {document_id} not found for status update"
                 )
+
+    def claim_for_deletion(self, document_id: str) -> tuple[str, dict[str, Any] | None]:
+        """Atomically mark a document ineligible before external deletion cleanup.
+
+        Returns ``("not_found", None)``, ``("conflict_active", doc)`` when the
+        document is actively processing or embedding, or ``("claimed", doc)``.
+        """
+        with self._connection() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE documents
+                SET status = 'failed'
+                WHERE id = ?
+                  AND status NOT IN ('processing', 'embedding')
+                """,
+                (document_id,),
+            )
+            row = connection.execute(
+                """
+                SELECT id, original_filename, storage_key, status
+                FROM documents
+                WHERE id = ?
+                """,
+                (document_id,),
+            ).fetchone()
+            if row is None:
+                return ("not_found", None)
+            doc = dict(row)
+            if cursor.rowcount == 1:
+                connection.execute(
+                    """
+                    INSERT INTO document_lifecycle (
+                        document_id, created_at, deletion_requested_at
+                    )
+                    VALUES (?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                    ON CONFLICT(document_id) DO UPDATE
+                    SET deletion_requested_at = COALESCE(
+                        document_lifecycle.deletion_requested_at,
+                        CURRENT_TIMESTAMP
+                    )
+                    """,
+                    (document_id,),
+                )
+                return ("claimed", doc)
+            return ("conflict_active", doc)
+
+    def delete_document_records(self, document_id: str) -> bool:
+        """Delete SQLite metadata strictly scoped to one document ID."""
+        with self._connection() as connection:
+            connection.execute("DELETE FROM chunks WHERE document_id = ?", (document_id,))
+            connection.execute(
+                "DELETE FROM provider_consents WHERE document_id = ?", (document_id,)
+            )
+            connection.execute("DELETE FROM consents WHERE document_id = ?", (document_id,))
+            connection.execute(
+                "DELETE FROM document_lifecycle WHERE document_id = ?", (document_id,)
+            )
+            cursor = connection.execute("DELETE FROM documents WHERE id = ?", (document_id,))
+            return cursor.rowcount == 1
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
