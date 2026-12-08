@@ -1,0 +1,531 @@
+{
+  "mode": "live_gemini",
+  "is_offline_synthetic": false,
+  "disclaimer": "LIVE GEMINI EVALUATION: Executed against real Gemini Developer API.",
+  "models": {
+    "embedding_provider": "gemini",
+    "embedding_model": "gemini-embedding-2",
+    "embedding_dim": 1536,
+    "generation_model": "gemini-3.5-flash-lite"
+  },
+  "dataset": {
+    "name": "aristos_synthetic_engineering_eval_v1",
+    "path": "evaluation/questions.json",
+    "total_documents": 3,
+    "total_questions": 12,
+    "categories": {
+      "direct_factual": 5,
+      "multi_fact": 3,
+      "paraphrased": 1,
+      "unanswerable": 3
+    }
+  },
+  "estimated_provider_requests": {
+    "total_chunks": 3,
+    "document_embedding_requests": 3,
+    "query_embedding_requests": 12,
+    "generation_requests": 12,
+    "total_estimated_requests": 27
+  },
+  "completed": true,
+  "stop_reason": null,
+  "metric_definitions": {
+    "hit_rate_at_5": "Fraction of evaluated answerable questions where at least one relevant document appears in the top-5 retrieved chunks. Denominator: evaluated answerable questions (failed requests count as misses).",
+    "mrr_at_5": "Mean Reciprocal Rank@5 across evaluated answerable questions: mean of 1/rank for the first relevant chunk in top-5 (0.0 if absent or failed). Denominator: evaluated answerable questions.",
+    "expected_fact_correctness": "Fraction of evaluated answerable questions returning status='answered' whose answer contains all expected_facts via deterministic case-insensitive whitespace-normalized substring matching. Denominator: evaluated answerable questions.",
+    "expected_fact_recall": "Micro-averaged fraction of expected_facts matched across evaluated answerable questions. Denominator: total expected_facts in evaluated answerable questions.",
+    "citation_reference_validity": "STRUCTURAL validation rate (distinct from semantic support): fraction of evaluated 'answered' responses where citations are non-empty, every [S<n>] tag in the answer resolves to a citation, and every citation has valid source_id, non-empty excerpt, and matching corpus document_id/original_filename. Denominator: evaluated questions returning status='answered'.",
+    "relevant_source_citation_coverage": "Micro-averaged fraction of relevant_document_ids cited across evaluated answerable questions. Denominator: total relevant_document_ids in evaluated answerable questions.",
+    "all_relevant_sources_cited_rate": "Fraction of evaluated answerable questions where every document in relevant_document_ids appears in response citations. Denominator: evaluated answerable questions.",
+    "abstention_accuracy": "Fraction of evaluated unanswerable questions returning status='insufficient_evidence', the canonical abstention message, and empty citations. Denominator: evaluated unanswerable questions.",
+    "p50_latency_ms": "Median end-to-end /chat/ask request latency in milliseconds measured with a monotonic clock (time.monotonic()) across all attempted (non-skipped) questions.",
+    "p95_latency_ms": "95th-percentile end-to-end /chat/ask request latency in milliseconds (linear interpolation) across all attempted (non-skipped) questions.",
+    "request_error_rate": "Fraction of attempted (non-skipped) question requests that failed due to HTTP >= 400, exception, or malformed response. Denominator: total attempted (non-skipped) questions."
+  },
+  "metrics": {
+    "counts": {
+      "total_dataset_questions": 12,
+      "attempted_questions": 12,
+      "succeeded_questions": 11,
+      "failed_questions": 1,
+      "skipped_questions": 0,
+      "evaluated_answerable_questions": 9,
+      "evaluated_unanswerable_questions": 3,
+      "answered_responses": 8
+    },
+    "hit_rate_at_5": 1.0,
+    "mrr_at_5": 1.0,
+    "expected_fact_correctness": 0.7778,
+    "expected_fact_recall": 0.8571,
+    "citation_reference_validity": 1.0,
+    "relevant_source_citation_coverage": 0.8333,
+    "all_relevant_sources_cited_rate": 0.8889,
+    "abstention_accuracy": 1.0,
+    "request_error_rate": 0.0833,
+    "latency_ms": {
+      "p50": 10341.389,
+      "p95": 17319.557,
+      "min": 8824.825,
+      "max": 18612.212
+    }
+  },
+  "latency_ms": {
+    "p50": 10341.389,
+    "p95": 17319.557,
+    "min": 8824.825,
+    "max": 18612.212
+  },
+  "errors": [
+    {
+      "question_id": "q08",
+      "status_code": 502,
+      "error": "HTTP 502: {\"detail\":\"Generation provider request failed\"}"
+    }
+  ],
+  "skipped_cases": [],
+  "results": [
+    {
+      "id": "q01",
+      "category": "direct_factual",
+      "question": "Which TCP port and transport protocol does the Aether Edge Gateway use for upstream calls?",
+      "expected_status": "answered",
+      "actual_status": "answered",
+      "relevant_document_ids": [
+        "architecture_gateway.md"
+      ],
+      "retrieved_filenames_top_k": [
+        "architecture_gateway.md",
+        "deployment_runbook.md",
+        "database_ledger.txt"
+      ],
+      "hit_at_5": true,
+      "reciprocal_rank_at_5": 1.0,
+      "expected_facts": [
+        "8443",
+        "gRPC",
+        "TLS 1.3"
+      ],
+      "matched_facts": [
+        "gRPC",
+        "TLS 1.3"
+      ],
+      "missing_facts": [
+        "8443"
+      ],
+      "all_expected_facts_matched": false,
+      "cited_filenames": [
+        "architecture_gateway.md"
+      ],
+      "relevant_sources_cited_count": 1,
+      "all_relevant_sources_cited": true,
+      "citation_structurally_valid": true,
+      "citation_validation_errors": [],
+      "abstention_correct": null,
+      "latency_ms": 9411.274,
+      "error": null,
+      "skipped": false
+    },
+    {
+      "id": "q02",
+      "category": "direct_factual",
+      "question": "What is the per-tenant rate limit and health probe path on the Aether Edge Gateway?",
+      "expected_status": "answered",
+      "actual_status": "answered",
+      "relevant_document_ids": [
+        "architecture_gateway.md"
+      ],
+      "retrieved_filenames_top_k": [
+        "architecture_gateway.md",
+        "deployment_runbook.md",
+        "database_ledger.txt"
+      ],
+      "hit_at_5": true,
+      "reciprocal_rank_at_5": 1.0,
+      "expected_facts": [
+        "1200",
+        "/internal/healthz"
+      ],
+      "matched_facts": [
+        "1200",
+        "/internal/healthz"
+      ],
+      "missing_facts": [],
+      "all_expected_facts_matched": true,
+      "cited_filenames": [
+        "architecture_gateway.md"
+      ],
+      "relevant_sources_cited_count": 1,
+      "all_relevant_sources_cited": true,
+      "citation_structurally_valid": true,
+      "citation_validation_errors": [],
+      "abstention_correct": null,
+      "latency_ms": 10934.704,
+      "error": null,
+      "skipped": false
+    },
+    {
+      "id": "q03",
+      "category": "direct_factual",
+      "question": "What rolling update settings are configured in the Aether Kubernetes deployment runbook?",
+      "expected_status": "answered",
+      "actual_status": "answered",
+      "relevant_document_ids": [
+        "deployment_runbook.md"
+      ],
+      "retrieved_filenames_top_k": [
+        "deployment_runbook.md",
+        "architecture_gateway.md",
+        "database_ledger.txt"
+      ],
+      "hit_at_5": true,
+      "reciprocal_rank_at_5": 1.0,
+      "expected_facts": [
+        "maxSurge=2",
+        "maxUnavailable=0"
+      ],
+      "matched_facts": [
+        "maxSurge=2",
+        "maxUnavailable=0"
+      ],
+      "missing_facts": [],
+      "all_expected_facts_matched": true,
+      "cited_filenames": [
+        "deployment_runbook.md"
+      ],
+      "relevant_sources_cited_count": 1,
+      "all_relevant_sources_cited": true,
+      "citation_structurally_valid": true,
+      "citation_validation_errors": [],
+      "abstention_correct": null,
+      "latency_ms": 11701.519,
+      "error": null,
+      "skipped": false
+    },
+    {
+      "id": "q04",
+      "category": "direct_factual",
+      "question": "Which PostgreSQL version and isolation level does the Aether Ledger use for settlement transactions?",
+      "expected_status": "answered",
+      "actual_status": "answered",
+      "relevant_document_ids": [
+        "database_ledger.txt"
+      ],
+      "retrieved_filenames_top_k": [
+        "database_ledger.txt",
+        "architecture_gateway.md",
+        "deployment_runbook.md"
+      ],
+      "hit_at_5": true,
+      "reciprocal_rank_at_5": 1.0,
+      "expected_facts": [
+        "PostgreSQL 16",
+        "SERIALIZABLE"
+      ],
+      "matched_facts": [
+        "PostgreSQL 16",
+        "SERIALIZABLE"
+      ],
+      "missing_facts": [],
+      "all_expected_facts_matched": true,
+      "cited_filenames": [
+        "database_ledger.txt"
+      ],
+      "relevant_sources_cited_count": 1,
+      "all_relevant_sources_cited": true,
+      "citation_structurally_valid": true,
+      "citation_validation_errors": [],
+      "abstention_correct": null,
+      "latency_ms": 18612.212,
+      "error": null,
+      "skipped": false
+    },
+    {
+      "id": "q05",
+      "category": "direct_factual",
+      "question": "What pooling mode and TCP port does PgBouncer use in the Aether Ledger specification?",
+      "expected_status": "answered",
+      "actual_status": "answered",
+      "relevant_document_ids": [
+        "database_ledger.txt"
+      ],
+      "retrieved_filenames_top_k": [
+        "database_ledger.txt",
+        "architecture_gateway.md",
+        "deployment_runbook.md"
+      ],
+      "hit_at_5": true,
+      "reciprocal_rank_at_5": 1.0,
+      "expected_facts": [
+        "transaction",
+        "6432"
+      ],
+      "matched_facts": [
+        "transaction",
+        "6432"
+      ],
+      "missing_facts": [],
+      "all_expected_facts_matched": true,
+      "cited_filenames": [
+        "database_ledger.txt"
+      ],
+      "relevant_sources_cited_count": 1,
+      "all_relevant_sources_cited": true,
+      "citation_structurally_valid": true,
+      "citation_validation_errors": [],
+      "abstention_correct": null,
+      "latency_ms": 9948.126,
+      "error": null,
+      "skipped": false
+    },
+    {
+      "id": "q06",
+      "category": "multi_fact",
+      "question": "Which base container image is used to build the Aether Edge Gateway, and after how many consecutive 502 responses does its circuit breaker open?",
+      "expected_status": "answered",
+      "actual_status": "answered",
+      "relevant_document_ids": [
+        "deployment_runbook.md",
+        "architecture_gateway.md"
+      ],
+      "retrieved_filenames_top_k": [
+        "architecture_gateway.md",
+        "deployment_runbook.md",
+        "database_ledger.txt"
+      ],
+      "hit_at_5": true,
+      "reciprocal_rank_at_5": 1.0,
+      "expected_facts": [
+        "distroless/python3",
+        "5",
+        "502"
+      ],
+      "matched_facts": [
+        "distroless/python3",
+        "5",
+        "502"
+      ],
+      "missing_facts": [],
+      "all_expected_facts_matched": true,
+      "cited_filenames": [
+        "architecture_gateway.md",
+        "deployment_runbook.md"
+      ],
+      "relevant_sources_cited_count": 2,
+      "all_relevant_sources_cited": true,
+      "citation_structurally_valid": true,
+      "citation_validation_errors": [],
+      "abstention_correct": null,
+      "latency_ms": 16261.931,
+      "error": null,
+      "skipped": false
+    },
+    {
+      "id": "q07",
+      "category": "multi_fact",
+      "question": "Which Kubernetes cluster regions host Aether workloads, and what is the read-replica lag alert threshold in milliseconds?",
+      "expected_status": "answered",
+      "actual_status": "answered",
+      "relevant_document_ids": [
+        "deployment_runbook.md",
+        "database_ledger.txt"
+      ],
+      "retrieved_filenames_top_k": [
+        "deployment_runbook.md",
+        "database_ledger.txt",
+        "architecture_gateway.md"
+      ],
+      "hit_at_5": true,
+      "reciprocal_rank_at_5": 1.0,
+      "expected_facts": [
+        "ap-south-1",
+        "eu-central-1",
+        "250"
+      ],
+      "matched_facts": [
+        "ap-south-1",
+        "eu-central-1",
+        "250"
+      ],
+      "missing_facts": [],
+      "all_expected_facts_matched": true,
+      "cited_filenames": [
+        "database_ledger.txt",
+        "deployment_runbook.md"
+      ],
+      "relevant_sources_cited_count": 2,
+      "all_relevant_sources_cited": true,
+      "citation_structurally_valid": true,
+      "citation_validation_errors": [],
+      "abstention_correct": null,
+      "latency_ms": 9934.271,
+      "error": null,
+      "skipped": false
+    },
+    {
+      "id": "q08",
+      "category": "multi_fact",
+      "question": "What token-bucket rate limit is enforced per tenant by the gateway, and how many hours are write-ahead logs retained in the ledger database?",
+      "expected_status": "answered",
+      "actual_status": null,
+      "relevant_document_ids": [
+        "architecture_gateway.md",
+        "database_ledger.txt"
+      ],
+      "retrieved_filenames_top_k": [
+        "architecture_gateway.md",
+        "database_ledger.txt",
+        "deployment_runbook.md"
+      ],
+      "hit_at_5": true,
+      "reciprocal_rank_at_5": 1.0,
+      "expected_facts": [
+        "1200",
+        "72"
+      ],
+      "matched_facts": [],
+      "missing_facts": [
+        "1200",
+        "72"
+      ],
+      "all_expected_facts_matched": false,
+      "cited_filenames": [],
+      "relevant_sources_cited_count": 0,
+      "all_relevant_sources_cited": false,
+      "citation_structurally_valid": null,
+      "citation_validation_errors": [],
+      "abstention_correct": null,
+      "latency_ms": 9211.526,
+      "error": "HTTP 502: {\"detail\":\"Generation provider request failed\"}",
+      "skipped": false
+    },
+    {
+      "id": "q09",
+      "category": "paraphrased",
+      "question": "How long does the Kubernetes readiness check wait before routing traffic to new pods, and which CLI command reverts a faulty release?",
+      "expected_status": "answered",
+      "actual_status": "answered",
+      "relevant_document_ids": [
+        "deployment_runbook.md"
+      ],
+      "retrieved_filenames_top_k": [
+        "deployment_runbook.md",
+        "architecture_gateway.md",
+        "database_ledger.txt"
+      ],
+      "hit_at_5": true,
+      "reciprocal_rank_at_5": 1.0,
+      "expected_facts": [
+        "15",
+        "helm rollback aether-gateway"
+      ],
+      "matched_facts": [
+        "15",
+        "helm rollback aether-gateway"
+      ],
+      "missing_facts": [],
+      "all_expected_facts_matched": true,
+      "cited_filenames": [
+        "deployment_runbook.md"
+      ],
+      "relevant_sources_cited_count": 1,
+      "all_relevant_sources_cited": true,
+      "citation_structurally_valid": true,
+      "citation_validation_errors": [],
+      "abstention_correct": null,
+      "latency_ms": 10734.651,
+      "error": null,
+      "skipped": false
+    },
+    {
+      "id": "q10",
+      "category": "unanswerable",
+      "question": "What is the Stripe webhook signing secret rotation interval for Aether Billing?",
+      "expected_status": "insufficient_evidence",
+      "actual_status": "insufficient_evidence",
+      "relevant_document_ids": [],
+      "retrieved_filenames_top_k": [
+        "database_ledger.txt",
+        "architecture_gateway.md",
+        "deployment_runbook.md"
+      ],
+      "hit_at_5": null,
+      "reciprocal_rank_at_5": null,
+      "expected_facts": [],
+      "matched_facts": [],
+      "missing_facts": [],
+      "all_expected_facts_matched": null,
+      "cited_filenames": [],
+      "relevant_sources_cited_count": 0,
+      "all_relevant_sources_cited": null,
+      "citation_structurally_valid": null,
+      "citation_validation_errors": [],
+      "abstention_correct": true,
+      "latency_ms": 8824.825,
+      "error": null,
+      "skipped": false
+    },
+    {
+      "id": "q11",
+      "category": "unanswerable",
+      "question": "Which Redis Sentinel quorum size is configured for the Aether session cache?",
+      "expected_status": "insufficient_evidence",
+      "actual_status": "insufficient_evidence",
+      "relevant_document_ids": [],
+      "retrieved_filenames_top_k": [
+        "architecture_gateway.md",
+        "database_ledger.txt",
+        "deployment_runbook.md"
+      ],
+      "hit_at_5": null,
+      "reciprocal_rank_at_5": null,
+      "expected_facts": [],
+      "matched_facts": [],
+      "missing_facts": [],
+      "all_expected_facts_matched": null,
+      "cited_filenames": [],
+      "relevant_sources_cited_count": 0,
+      "all_relevant_sources_cited": null,
+      "citation_structurally_valid": null,
+      "citation_validation_errors": [],
+      "abstention_correct": true,
+      "latency_ms": 11519.033,
+      "error": null,
+      "skipped": false
+    },
+    {
+      "id": "q12",
+      "category": "unanswerable",
+      "question": "What is the name of the external audit firm performing Aether's annual SOC 2 Type II review?",
+      "expected_status": "insufficient_evidence",
+      "actual_status": "insufficient_evidence",
+      "relevant_document_ids": [],
+      "retrieved_filenames_top_k": [
+        "architecture_gateway.md",
+        "database_ledger.txt",
+        "deployment_runbook.md"
+      ],
+      "hit_at_5": null,
+      "reciprocal_rank_at_5": null,
+      "expected_facts": [],
+      "matched_facts": [],
+      "missing_facts": [],
+      "all_expected_facts_matched": null,
+      "cited_filenames": [],
+      "relevant_sources_cited_count": 0,
+      "all_relevant_sources_cited": null,
+      "citation_structurally_valid": null,
+      "citation_validation_errors": [],
+      "abstention_correct": true,
+      "latency_ms": 8959.934,
+      "error": null,
+      "skipped": false
+    }
+  ],
+  "limitations": [
+    "Small 3-document, 12-question synthetic corpus; not statistically representative of large production corpora.",
+    "Expected-fact correctness uses deterministic case-insensitive substring matching without an LLM judge.",
+    "Citation-reference validity verifies structural resolution and corpus identity, not semantic entailment.",
+    "Single-run latency includes local FastAPI TestClient overhead and network variance (in live mode)."
+  ],
+  "sanitized_copy_note": "Sanitized shareable copy of the original measured live_report.json run. Machine-specific absolute paths were replaced with repository-relative paths; all measured metrics, latencies, errors, and per-question outcomes are preserved unchanged."
+}

@@ -53,3 +53,8 @@ desktop.ini
 logs/
 *.tmp
 *.bak
+
+# Local and generated evaluation reports (keep sanitized artifact)
+evaluation/live_report.json
+evaluation/eval_report_*.json
+evaluation/reports/

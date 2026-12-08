@@ -1,0 +1,9 @@
+Aether Ledger Database Specification
+
+The Aether Ledger stores financial settlement records in PostgreSQL 16. All settlement transactions execute under the SERIALIZABLE isolation level to prevent write skew anomalies.
+
+Primary keys across ledger tables use time-ordered UUIDv7 identifiers. Write-ahead log (WAL) segments are archived continuously with a retention window of 72 hours to support point-in-time recovery.
+
+Read replicas serve analytical queries; operations triggers a high-priority alert whenever replication lag exceeds 250 milliseconds.
+
+Application services connect through PgBouncer running in transaction pooling mode on TCP port 6432.
