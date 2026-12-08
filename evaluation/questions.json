@@ -1,0 +1,122 @@
+{
+  "dataset_name": "aristos_synthetic_engineering_eval_v1",
+  "description": "Synthetic 3-document engineering corpus and 12-question evaluation dataset for Aristos RAG.",
+  "documents": [
+    {
+      "id": "architecture_gateway.md",
+      "path": "documents/architecture_gateway.md",
+      "topic": "architecture",
+      "content_type": "text/markdown"
+    },
+    {
+      "id": "deployment_runbook.md",
+      "path": "documents/deployment_runbook.md",
+      "topic": "deployment",
+      "content_type": "text/markdown"
+    },
+    {
+      "id": "database_ledger.txt",
+      "path": "documents/database_ledger.txt",
+      "topic": "database",
+      "content_type": "text/plain"
+    }
+  ],
+  "questions": [
+    {
+      "id": "q01",
+      "category": "direct_factual",
+      "question": "Which TCP port and transport protocol does the Aether Edge Gateway use for upstream calls?",
+      "expected_status": "answered",
+      "relevant_document_ids": ["architecture_gateway.md"],
+      "expected_facts": ["8443", "gRPC", "TLS 1.3"]
+    },
+    {
+      "id": "q02",
+      "category": "direct_factual",
+      "question": "What is the per-tenant rate limit and health probe path on the Aether Edge Gateway?",
+      "expected_status": "answered",
+      "relevant_document_ids": ["architecture_gateway.md"],
+      "expected_facts": ["1200", "/internal/healthz"]
+    },
+    {
+      "id": "q03",
+      "category": "direct_factual",
+      "question": "What rolling update settings are configured in the Aether Kubernetes deployment runbook?",
+      "expected_status": "answered",
+      "relevant_document_ids": ["deployment_runbook.md"],
+      "expected_facts": ["maxSurge=2", "maxUnavailable=0"]
+    },
+    {
+      "id": "q04",
+      "category": "direct_factual",
+      "question": "Which PostgreSQL version and isolation level does the Aether Ledger use for settlement transactions?",
+      "expected_status": "answered",
+      "relevant_document_ids": ["database_ledger.txt"],
+      "expected_facts": ["PostgreSQL 16", "SERIALIZABLE"]
+    },
+    {
+      "id": "q05",
+      "category": "direct_factual",
+      "question": "What pooling mode and TCP port does PgBouncer use in the Aether Ledger specification?",
+      "expected_status": "answered",
+      "relevant_document_ids": ["database_ledger.txt"],
+      "expected_facts": ["transaction", "6432"]
+    },
+    {
+      "id": "q06",
+      "category": "multi_fact",
+      "question": "Which base container image is used to build the Aether Edge Gateway, and after how many consecutive 502 responses does its circuit breaker open?",
+      "expected_status": "answered",
+      "relevant_document_ids": ["deployment_runbook.md", "architecture_gateway.md"],
+      "expected_facts": ["distroless/python3", "5", "502"]
+    },
+    {
+      "id": "q07",
+      "category": "multi_fact",
+      "question": "Which Kubernetes cluster regions host Aether workloads, and what is the read-replica lag alert threshold in milliseconds?",
+      "expected_status": "answered",
+      "relevant_document_ids": ["deployment_runbook.md", "database_ledger.txt"],
+      "expected_facts": ["ap-south-1", "eu-central-1", "250"]
+    },
+    {
+      "id": "q08",
+      "category": "multi_fact",
+      "question": "What token-bucket rate limit is enforced per tenant by the gateway, and how many hours are write-ahead logs retained in the ledger database?",
+      "expected_status": "answered",
+      "relevant_document_ids": ["architecture_gateway.md", "database_ledger.txt"],
+      "expected_facts": ["1200", "72"]
+    },
+    {
+      "id": "q09",
+      "category": "paraphrased",
+      "question": "How long does the Kubernetes readiness check wait before routing traffic to new pods, and which CLI command reverts a faulty release?",
+      "expected_status": "answered",
+      "relevant_document_ids": ["deployment_runbook.md"],
+      "expected_facts": ["15", "helm rollback aether-gateway"]
+    },
+    {
+      "id": "q10",
+      "category": "unanswerable",
+      "question": "What is the Stripe webhook signing secret rotation interval for Aether Billing?",
+      "expected_status": "insufficient_evidence",
+      "relevant_document_ids": [],
+      "expected_facts": []
+    },
+    {
+      "id": "q11",
+      "category": "unanswerable",
+      "question": "Which Redis Sentinel quorum size is configured for the Aether session cache?",
+      "expected_status": "insufficient_evidence",
+      "relevant_document_ids": [],
+      "expected_facts": []
+    },
+    {
+      "id": "q12",
+      "category": "unanswerable",
+      "question": "What is the name of the external audit firm performing Aether's annual SOC 2 Type II review?",
+      "expected_status": "insufficient_evidence",
+      "relevant_document_ids": [],
+      "expected_facts": []
+    }
+  ]
+}
