@@ -1,4 +1,4 @@
-﻿# Aristos â€” Engineering Knowledge Copilot
+﻿# Aristos — Engineering Knowledge Copilot
 
 **Your knowledge, amplified.**
 
@@ -9,7 +9,7 @@
 ![Qdrant](https://img.shields.io/badge/Qdrant-v1.20.0-DC244C)
 ![Gemini](https://img.shields.io/badge/Google_Gemini-Developer_API-4285F4?logo=google&logoColor=white)
 
-Engineering teams store critical operational knowledge across scattered PDFs, Markdown runbooks, and text specifications. Generic LLM chats either hallucinate unverified claims or silently transmit local files to external providers. **Aristos** is a single-user, local-first Retrieval-Augmented Generation (RAG) workspace that validates and stores documents locally, requires explicit per-document consent before any external AI processing, retrieves eligible passages from Qdrant, and returns grounded answers with backend-validated citationsâ€”or abstains when evidence is insufficient.
+Engineering teams store critical operational knowledge across scattered PDFs, Markdown runbooks, and text specifications. Generic LLM chats either hallucinate unverified claims or silently transmit local files to external providers. **Aristos** is a single-user, local-first Retrieval-Augmented Generation (RAG) workspace that validates and stores documents locally, requires explicit per-document consent before any external AI processing, retrieves eligible passages from Qdrant, and returns grounded answers with backend-validated citations—or abstains when evidence is insufficient.
 
 > [!NOTE]
 > Aristos is a **single-user local MVP workspace**, not a cloud-deployed or production-hardened multi-tenant service.
@@ -27,7 +27,7 @@ Engineering teams store critical operational knowledge across scattered PDFs, Ma
 
 ---
 
-## Product Demonstration Workflow (60â€“90 Seconds)
+## Product Demonstration Workflow (60–90 Seconds)
 
 Use the synthetic engineering documents in [evaluation/documents/](evaluation/documents/) (`architecture_gateway.md`, `deployment_runbook.md`, `database_ledger.txt`) so no confidential data is sent externally:
 
@@ -42,9 +42,29 @@ Manual UI screenshot capture instructions are tracked in [docs/assets/README.md]
 
 ### UI Highlights
 
+#### Knowledge Workspace
+
+A welcoming engineering knowledge workspace with contextual question suggestions.
+
+![Aristos workspace welcome view showing starter prompt cards](docs/assets/workspace-welcome.png)
+
+#### Explicit AI Consent
+
+Documents require explicit permission before external AI processing.
+
 ![Aristos explicit Gemini consent dialog showing free-tier privacy notice and approval controls](docs/assets/consent-dialog.png)
 
+#### Grounded Answer Generation
+
+Aristos retrieves relevant document passages and prepares an evidence-based response.
+
+![Aristos answer generation loading state](docs/assets/answer-generation.png)
+
+#### Grounded Answers with Citations
+
 ![Aristos grounded answer with inline S1 citation and expandable source item](docs/assets/grounded-answer.png)
+
+#### Insufficient Evidence
 
 ![Aristos insufficient_evidence abstention response on an out-of-corpus Redis Sentinel query](docs/assets/insufficient-evidence.png)
 
@@ -236,34 +256,34 @@ npm run build
 
 ```text
 Aristos/
-â”œâ”€â”€ backend/
-â”‚   â”œâ”€â”€ app/
-â”‚   â”‚   â”œâ”€â”€ api/routes/        # health, documents, retrieval, chat endpoints
-â”‚   â”‚   â”œâ”€â”€ core/              # Pydantic settings & configuration
-â”‚   â”‚   â”œâ”€â”€ generation/        # bounded prompt builder, schemas, citation validation
-â”‚   â”‚   â”œâ”€â”€ ingestion/         # PyMuPDF/text extraction & cl100k_base chunking
-â”‚   â”‚   â”œâ”€â”€ integrations/      # Google Gemini SDK & Qdrant client wrappers
-â”‚   â”‚   â”œâ”€â”€ retrieval/         # semantic search & SQLite eligibility checks
-â”‚   â”‚   â””â”€â”€ storage/           # SQLite database & local file store
-â”‚   â”œâ”€â”€ scripts/               # smoke tests & evaluate_rag.py harness
-â”‚   â”œâ”€â”€ tests/                 # backend & evaluation pytest suites
-â”‚   â”œâ”€â”€ .env.example
-â”‚   â””â”€â”€ pyproject.toml
-â”œâ”€â”€ docs/
-â”‚   â”œâ”€â”€ assets/README.md       # manual screenshot capture checklist
-â”‚   â”œâ”€â”€ ARCHITECTURE.md
-â”‚   â””â”€â”€ IMPLEMENTATION_DECISIONS.md
-â”œâ”€â”€ evaluation/
-â”‚   â”œâ”€â”€ documents/             # 3 synthetic engineering documents
-â”‚   â”œâ”€â”€ questions.json         # 12-question evaluation dataset
-â”‚   â”œâ”€â”€ live_report_sanitized.json
-â”‚   â””â”€â”€ README.md
-â”œâ”€â”€ frontend/
-â”‚   â”œâ”€â”€ src/                   # React 19 / TypeScript / Tailwind CSS v4 workspace
-â”‚   â”œâ”€â”€ package.json
-â”‚   â””â”€â”€ vite.config.ts
-â”œâ”€â”€ docker-compose.yml
-â””â”€â”€ README.md
+├── backend/
+│   ├── app/
+│   │   ├── api/routes/        # health, documents, retrieval, chat endpoints
+│   │   ├── core/              # Pydantic settings & configuration
+│   │   ├── generation/        # bounded prompt builder, schemas, citation validation
+│   │   ├── ingestion/         # PyMuPDF/text extraction & cl100k_base chunking
+│   │   ├── integrations/      # Google Gemini SDK & Qdrant client wrappers
+│   │   ├── retrieval/         # semantic search & SQLite eligibility checks
+│   │   └── storage/           # SQLite database & local file store
+│   ├── scripts/               # smoke tests & evaluate_rag.py harness
+│   ├── tests/                 # backend & evaluation pytest suites
+│   ├── .env.example
+│   └── pyproject.toml
+├── docs/
+│   ├── assets/README.md       # manual screenshot capture checklist
+│   ├── ARCHITECTURE.md
+│   └── IMPLEMENTATION_DECISIONS.md
+├── evaluation/
+│   ├── documents/             # 3 synthetic engineering documents
+│   ├── questions.json         # 12-question evaluation dataset
+│   ├── live_report_sanitized.json
+│   └── README.md
+├── frontend/
+│   ├── src/                   # React 19 / TypeScript / Tailwind CSS v4 workspace
+│   ├── package.json
+│   └── vite.config.ts
+├── docker-compose.yml
+└── README.md
 ```
 
 ---
