@@ -161,12 +161,16 @@ docker compose up -d qdrant
 ```
 
 ### 2. Start Backend API (`http://127.0.0.1:8000`)
-Copy [backend/.env.example](backend/.env.example) to `backend/.env` if needed for non-secret settings, and set `GEMINI_API_KEY` only in your backend shell environment:
+Copy [backend/.env.example](backend/.env.example) to `backend/.env` if needed, keep `GEMINI_API_KEY` strictly inside the human-operated backend server environment (never in frontend `VITE_*` variables or external agent shells), and either pass `--env-file .env` so `uvicorn` loads `backend/.env` or export `$env:GEMINI_API_KEY` directly in that shell (`uvicorn` does not load `.env` automatically without `--env-file`):
 ```powershell
 cd backend
 uv sync
-$env:GEMINI_API_KEY = "<your-gemini-api-key>"
-uv run uvicorn app.main:app --reload
+# Option A: Load GEMINI_API_KEY from backend/.env in the backend shell
+uv run uvicorn app.main:app --env-file .env --reload
+
+# Option B: Or set GEMINI_API_KEY explicitly in the backend shell before starting uvicorn
+# $env:GEMINI_API_KEY = "<your-gemini-api-key>"
+# uv run uvicorn app.main:app --reload
 ```
 
 ### 3. Start Frontend (`http://127.0.0.1:5173`)
