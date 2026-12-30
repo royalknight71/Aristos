@@ -14,6 +14,20 @@ export default defineConfig(({ mode }) => {
           target: proxyTarget,
           changeOrigin: true,
           rewrite: (path) => path.replace(/^\/api/, ''),
+          bypass: (req, res) => {
+            const reqUrl = req.url ?? ''
+            if (/^\/api\/(agent|admin)(\/|$|\?)/i.test(reqUrl)) {
+              res.statusCode = 403
+              res.setHeader('Content-Type', 'application/json')
+              res.end(
+                JSON.stringify({
+                  detail: 'Restricted agent and admin endpoints are not exposed through the frontend proxy.',
+                }),
+              )
+              return false
+            }
+            return undefined
+          },
         },
       },
     },

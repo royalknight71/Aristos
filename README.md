@@ -143,7 +143,7 @@ flowchart TD
 | **Metadata & State** | SQLite | Authoritative source of truth for lifecycle states, consent scopes, and chunk eligibility. |
 | **Vector Store** | Qdrant (`v1.20.0`, `aristos_chunks_gemini_v2`) | Cosine similarity search over `1536`-dim vectors with `HasIdCondition` SQLite pre-filtering. |
 | **AI Provider** | Google Gemini (`gemini-embedding-2`, `gemini-3.5-flash-lite`) | Asymmetric retrieval embeddings + schema-constrained JSON generation via `google-genai`. |
-| **Extraction & Tokens** | PyMuPDF, `tiktoken` (`cl100k_base`) | Local 1-based PDF page tracking and conservative `700`/`100` chunking without external calls. |
+| **Extraction & Tokens** | `pypdf`, `tiktoken` (`cl100k_base`) | Local 1-based PDF page tracking (migrated from PyMuPDF to BSD-3-Clause `pypdf`) and conservative `700`/`100` chunking without external calls. |
 
 ---
 
@@ -190,6 +190,10 @@ npm run dev
 | `DELETE /documents/{document_id}` | Delete document across all stores | Rejects active `processing`/`embedding` (`409`); cleans Qdrant, local file, and SQLite. |
 | `POST /retrieval/search` | Semantic chunk retrieval | `{"question": "...", "top_k": 5}`; returns ranked chunks with raw Cosine scores. |
 | `POST /chat/ask` | Grounded Q&A with citations | Returns `answered` + `citations` or `insufficient_evidence`; operational errors return `422`/`429`/`502`/`504`. |
+| `POST /admin/approvals` | Issue scoped Agent Mode approval | Opt-in `ARISTOS_AGENT_MODE=true` + `ARISTOS_ADMIN_API_TOKEN` only (`403` in standalone mode). |
+| `GET /admin/approvals` | List Agent Mode approvals | Opt-in `ARISTOS_AGENT_MODE=true` + `ARISTOS_ADMIN_API_TOKEN` only. |
+| `POST /admin/approvals/{approval_id}/revoke` | Revoke Agent Mode approval | Opt-in `ARISTOS_AGENT_MODE=true` + `ARISTOS_ADMIN_API_TOKEN` only. |
+| `POST /agent/ask` | Scoped Agent Mode Q&A gateway | Opt-in `ARISTOS_AGENT_MODE=true` + `ARISTOS_AGENT_API_TOKEN` + valid `approval_id`; filtered via egress policy. |
 
 ---
 
@@ -218,8 +222,8 @@ Source: [evaluation/live_report_sanitized.json](evaluation/live_report_sanitized
 
 ## Automated Testing & Verification
 
-- **Verified Full Regression Suite (237 passed, 1 skipped):** **210 backend tests passed** (`1` skipped on Windows due to OS symlink privileges in `test_symlink_escape_detection`, `WinError 1314`) and **27 frontend tests passed**, alongside passing `ruff check`, `uv lock --check`, `tsc --noEmit`, and `vite build`.
-- **Pending Manual Checks:** Manual browser verification of responsive desktop/mobile layouts and UI-driven document deletion has not yet been completed.
+- **Verified Full Regression Suite (277 passed, 1 skipped):** **250 backend tests passed** (`1` skipped on Windows due to OS symlink privileges in `test_symlink_escape_detection`, `WinError 1314`) and **27 frontend tests passed**, alongside passing `ruff check`, `uv lock --check`, `tsc --noEmit`, and `vite build`.
+- **Pending Manual Checks:** Manual browser verification of responsive desktop/mobile layouts and UI-driven document deletion has not yet been completed, and live `ARISTOS_AGENT_MODE=true` Gemini Q&A remains separate from the mocked automated suite.
 
 ```powershell
 # Backend unit & integration tests (mocked Gemini)
@@ -258,21 +262,23 @@ npm run build
 Aristos/
 ├── backend/
 │   ├── app/
-│   │   ├── api/routes/        # health, documents, retrieval, chat endpoints
-│   │   ├── core/              # Pydantic settings & configuration
+│   │   ├── api/routes/        # health, documents, retrieval, chat, admin_approvals, agent endpoints
+│   │   ├── core/              # Pydantic settings, configuration & Agent Mode auth
 │   │   ├── generation/        # bounded prompt builder, schemas, citation validation
-│   │   ├── ingestion/         # PyMuPDF/text extraction & cl100k_base chunking
+│   │   ├── ingestion/         # pypdf/text extraction & cl100k_base chunking
 │   │   ├── integrations/      # Google Gemini SDK & Qdrant client wrappers
+│   │   ├── policy/            # fail-closed agent egress output policy
 │   │   ├── retrieval/         # semantic search & SQLite eligibility checks
 │   │   └── storage/           # SQLite database & local file store
-│   ├── scripts/               # smoke tests & evaluate_rag.py harness
-│   ├── tests/                 # backend & evaluation pytest suites
+│   ├── scripts/               # smoke tests, manage_approvals.py & evaluate_rag.py harness
+│   ├── tests/                 # backend, security, policy & evaluation pytest suites
 │   ├── .env.example
 │   └── pyproject.toml
 ├── docs/
 │   ├── assets/README.md       # manual screenshot capture checklist
 │   ├── ARCHITECTURE.md
-│   └── IMPLEMENTATION_DECISIONS.md
+│   ├── IMPLEMENTATION_DECISIONS.md
+│   └── RELEASE_NOTES_v0.2.0.md
 ├── evaluation/
 │   ├── documents/             # 3 synthetic engineering documents
 │   ├── questions.json         # 12-question evaluation dataset
@@ -283,7 +289,9 @@ Aristos/
 │   ├── package.json
 │   └── vite.config.ts
 ├── docker-compose.yml
-└── README.md
+├── LICENSE
+├── README.md
+└── THIRD_PARTY_NOTICES.md
 ```
 
 ---
@@ -298,4 +306,8 @@ Aristos/
 
 ## License
 
-No `LICENSE` file is present; a project license has not yet been selected.
+**Aristos Community Edition** (this public core repository, including the React workspace, FastAPI backend, opt-in Agent Mode backend endpoints, evaluation harness, and documentation) is licensed under the **MIT License** — see [LICENSE](LICENSE).
+
+Third-party dependencies and assets retain their respective licenses as documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+The **commercial Aristos Agent Skill** is maintained and distributed separately under its own commercial terms and is not included in this repository. All core Aristos Community Edition RAG functionality (document upload, explicit Gemini consent, semantic retrieval, grounded answer generation, and citation validation) remains independently usable directly through the local web workspace and FastAPI API.

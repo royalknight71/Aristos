@@ -4,7 +4,6 @@ import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
-import pymupdf
 import pytest
 from fastapi.testclient import TestClient
 from qdrant_client import QdrantClient, models
@@ -13,15 +12,11 @@ from app.core.config import Settings
 from app.main import create_app
 from app.storage.database import SQLiteDatabase
 from app.storage.file_store import resolve_storage_path
+from tests.pdf_test_utils import create_synthetic_pdf
 
 
 def _create_pdf(path, pages_text: list[str]) -> None:
-    doc = pymupdf.open()
-    for text in pages_text:
-        page = doc.new_page()
-        page.insert_text((72, 72), text)
-    doc.save(str(path))
-    doc.close()
+    create_synthetic_pdf(path, pages_text)
 
 
 @pytest.fixture

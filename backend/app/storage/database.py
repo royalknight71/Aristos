@@ -1,9 +1,11 @@
 import json
 import logging
 import sqlite3
+import time
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
@@ -52,6 +54,45 @@ CREATE TABLE IF NOT EXISTS {table_name} (
     FOREIGN KEY (document_id) REFERENCES documents(id)
 )
 """
+
+_AGENT_APPROVALS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS {table_name} (
+    id TEXT PRIMARY KEY,
+    operation TEXT NOT NULL,
+    bound_question TEXT NOT NULL,
+    allowed_document_ids TEXT NOT NULL,
+    share_generated_answer INTEGER NOT NULL,
+    share_source_metadata INTEGER NOT NULL,
+    share_source_excerpts INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    expires_at_epoch REAL NOT NULL,
+    revoked_at TEXT,
+    max_uses INTEGER NOT NULL DEFAULT 1,
+    use_count INTEGER NOT NULL DEFAULT 0,
+    last_used_at TEXT
+)
+"""
+
+
+@dataclass(frozen=True)
+class AgentApprovalRecord:
+    """Persisted human-issued approval record for restricted agent operations."""
+
+    id: str
+    operation: str
+    bound_question: str
+    allowed_document_ids: tuple[str, ...]
+    share_generated_answer: bool
+    share_source_metadata: bool
+    share_source_excerpts: bool
+    created_at: str
+    expires_at: str
+    expires_at_epoch: float
+    revoked_at: str | None
+    max_uses: int
+    use_count: int
+    last_used_at: str | None
 
 
 @dataclass(frozen=True)
@@ -155,6 +196,9 @@ class SQLiteDatabase:
             )
             connection.execute(
                 _DOCUMENT_LIFECYCLE_TABLE_SQL.format(table_name="document_lifecycle")
+            )
+            connection.execute(
+                _AGENT_APPROVALS_TABLE_SQL.format(table_name="agent_approvals")
             )
 
         self._ensure_foreign_keys()
@@ -682,6 +726,7 @@ class SQLiteDatabase:
         expected_provider: str = "gemini",
         expected_embedding_identity: str = "gemini:gemini-embedding-2:1536",
         required_consent_scope: str | None = None,
+        allowed_document_ids: Sequence[str] | None = None,
     ) -> dict[str, IndexedChunkMetadata]:
         """Return authoritative metadata for chunks matching provider, consent scope, and embedding identity."""
         scope_clause = ""
@@ -689,6 +734,17 @@ class SQLiteDatabase:
         if required_consent_scope is not None:
             scope_clause = "AND pc.consent_scope = ?"
             params.append(required_consent_scope)
+
+        doc_filter_clause = ""
+        if allowed_document_ids is not None:
+            unique_doc_ids = [
+                did for did in dict.fromkeys(allowed_document_ids) if isinstance(did, str) and did
+            ]
+            if not unique_doc_ids:
+                return {}
+            doc_placeholders = ", ".join("?" for _ in unique_doc_ids)
+            doc_filter_clause = f"AND d.id IN ({doc_placeholders})"
+            params.extend(unique_doc_ids)
 
         with self._connection() as connection:
             rows = connection.execute(
@@ -714,6 +770,7 @@ class SQLiteDatabase:
                   AND pc.granted = 1
                   AND ch.embedding_identity = ?
                   {scope_clause}
+                  {doc_filter_clause}
                 ORDER BY d.id ASC, ch.chunk_index ASC
                 """,
                 params,
@@ -742,6 +799,7 @@ class SQLiteDatabase:
         expected_provider: str = "gemini",
         expected_embedding_identity: str = "gemini:gemini-embedding-2:1536",
         required_consent_scope: str | None = None,
+        allowed_document_ids: Sequence[str] | None = None,
     ) -> dict[str, IndexedChunkMetadata]:
         """Re-validate eligibility, provider consent, scope, and embedding identity for point IDs."""
         unique_ids = [pid for pid in dict.fromkeys(point_ids) if isinstance(pid, str) and pid]
@@ -754,6 +812,17 @@ class SQLiteDatabase:
         if required_consent_scope is not None:
             scope_clause = "AND pc.consent_scope = ?"
             params.append(required_consent_scope)
+
+        doc_filter_clause = ""
+        if allowed_document_ids is not None:
+            unique_doc_ids = [
+                did for did in dict.fromkeys(allowed_document_ids) if isinstance(did, str) and did
+            ]
+            if not unique_doc_ids:
+                return {}
+            doc_placeholders = ", ".join("?" for _ in unique_doc_ids)
+            doc_filter_clause = f"AND d.id IN ({doc_placeholders})"
+            params.extend(unique_doc_ids)
 
         with self._connection() as connection:
             rows = connection.execute(
@@ -780,6 +849,7 @@ class SQLiteDatabase:
                   AND pc.granted = 1
                   AND ch.embedding_identity = ?
                   {scope_clause}
+                  {doc_filter_clause}
                 """,
                 params,
             ).fetchall()
@@ -930,6 +1000,253 @@ class SQLiteDatabase:
             )
             cursor = connection.execute("DELETE FROM documents WHERE id = ?", (document_id,))
             return cursor.rowcount == 1
+
+    @staticmethod
+    def _row_to_agent_approval(row: sqlite3.Row) -> AgentApprovalRecord:
+        raw_docs = json.loads(row["allowed_document_ids"])
+        if not isinstance(raw_docs, list):
+            raise TypeError("Corrupt allowed_document_ids in agent_approvals")
+        docs = tuple(str(item) for item in raw_docs if isinstance(item, str) and item)
+        return AgentApprovalRecord(
+            id=str(row["id"]),
+            operation=str(row["operation"]),
+            bound_question=str(row["bound_question"]),
+            allowed_document_ids=docs,
+            share_generated_answer=bool(row["share_generated_answer"]),
+            share_source_metadata=bool(row["share_source_metadata"]),
+            share_source_excerpts=bool(row["share_source_excerpts"]),
+            created_at=str(row["created_at"]),
+            expires_at=str(row["expires_at"]),
+            expires_at_epoch=float(row["expires_at_epoch"]),
+            revoked_at=str(row["revoked_at"]) if row["revoked_at"] is not None else None,
+            max_uses=int(row["max_uses"]),
+            use_count=int(row["use_count"]),
+            last_used_at=(
+                str(row["last_used_at"]) if row["last_used_at"] is not None else None
+            ),
+        )
+
+    def create_agent_approval(
+        self,
+        *,
+        approval_id: str,
+        operation: str,
+        bound_question: str,
+        allowed_document_ids: Sequence[str],
+        share_generated_answer: bool,
+        share_source_metadata: bool,
+        share_source_excerpts: bool,
+        ttl_seconds: int,
+        max_uses: int = 1,
+        now_epoch: float | None = None,
+    ) -> AgentApprovalRecord:
+        """Persist a short-lived human-approved agent execution record."""
+        unique_docs = tuple(
+            sorted({did for did in allowed_document_ids if isinstance(did, str) and did})
+        )
+        if not unique_docs:
+            raise ValueError("allowed_document_ids must contain at least one document ID")
+        if ttl_seconds <= 0:
+            raise ValueError("ttl_seconds must be positive")
+        if max_uses <= 0:
+            raise ValueError("max_uses must be positive")
+
+        current_epoch = time.time() if now_epoch is None else float(now_epoch)
+        expires_epoch = current_epoch + float(ttl_seconds)
+        created_iso = datetime.fromtimestamp(current_epoch, tz=UTC).isoformat()
+        expires_iso = datetime.fromtimestamp(expires_epoch, tz=UTC).isoformat()
+
+        with self._connection() as connection:
+            connection.execute(
+                """
+                INSERT INTO agent_approvals (
+                    id,
+                    operation,
+                    bound_question,
+                    allowed_document_ids,
+                    share_generated_answer,
+                    share_source_metadata,
+                    share_source_excerpts,
+                    created_at,
+                    expires_at,
+                    expires_at_epoch,
+                    revoked_at,
+                    max_uses,
+                    use_count,
+                    last_used_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 0, NULL)
+                """,
+                (
+                    approval_id,
+                    operation,
+                    bound_question,
+                    json.dumps(list(unique_docs)),
+                    int(bool(share_generated_answer)),
+                    int(bool(share_source_metadata)),
+                    int(bool(share_source_excerpts)),
+                    created_iso,
+                    expires_iso,
+                    expires_epoch,
+                    max_uses,
+                ),
+            )
+            row = connection.execute(
+                "SELECT * FROM agent_approvals WHERE id = ?",
+                (approval_id,),
+            ).fetchone()
+            assert row is not None
+            return self._row_to_agent_approval(row)
+
+    def get_agent_approval(self, approval_id: str) -> AgentApprovalRecord | None:
+        """Return one approval record by ID or None."""
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM agent_approvals WHERE id = ?",
+                (approval_id,),
+            ).fetchone()
+        return self._row_to_agent_approval(row) if row is not None else None
+
+    def list_agent_approvals(self) -> list[AgentApprovalRecord]:
+        """List approval records ordered newest first."""
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT * FROM agent_approvals ORDER BY created_at DESC, rowid DESC"
+            ).fetchall()
+        return [self._row_to_agent_approval(row) for row in rows]
+
+    def revoke_agent_approval(
+        self,
+        approval_id: str,
+        *,
+        now_epoch: float | None = None,
+    ) -> AgentApprovalRecord | None:
+        """Idempotently revoke an existing approval record."""
+        current_epoch = time.time() if now_epoch is None else float(now_epoch)
+        revoked_iso = datetime.fromtimestamp(current_epoch, tz=UTC).isoformat()
+        with self._connection() as connection:
+            connection.execute(
+                """
+                UPDATE agent_approvals
+                SET revoked_at = COALESCE(revoked_at, ?)
+                WHERE id = ?
+                """,
+                (revoked_iso, approval_id),
+            )
+            row = connection.execute(
+                "SELECT * FROM agent_approvals WHERE id = ?",
+                (approval_id,),
+            ).fetchone()
+        return self._row_to_agent_approval(row) if row is not None else None
+
+    def claim_agent_approval(
+        self,
+        approval_id: str,
+        *,
+        operation: str,
+        question: str,
+        requested_document_ids: Sequence[str] | None = None,
+        now_epoch: float | None = None,
+    ) -> tuple[str, AgentApprovalRecord | None]:
+        """Atomically validate and consume one use of a scoped human approval."""
+        current_epoch = time.time() if now_epoch is None else float(now_epoch)
+        used_iso = datetime.fromtimestamp(current_epoch, tz=UTC).isoformat()
+
+        connection = sqlite3.connect(self.path, timeout=10.0, isolation_level=None)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT * FROM agent_approvals WHERE id = ?",
+                (approval_id,),
+            ).fetchone()
+            if row is None:
+                connection.execute("ROLLBACK")
+                return ("not_found", None)
+
+            record = self._row_to_agent_approval(row)
+            if record.revoked_at is not None:
+                connection.execute("ROLLBACK")
+                return ("revoked", None)
+            if record.expires_at_epoch <= current_epoch:
+                connection.execute("ROLLBACK")
+                return ("expired", None)
+            if record.operation != operation:
+                connection.execute("ROLLBACK")
+                return ("operation_mismatch", None)
+            if record.bound_question != question:
+                connection.execute("ROLLBACK")
+                return ("question_mismatch", None)
+
+            if requested_document_ids is not None:
+                cleaned_req = [
+                    did for did in requested_document_ids if isinstance(did, str) and did
+                ]
+                if (
+                    not cleaned_req
+                    or len(cleaned_req) != len(requested_document_ids)
+                    or not set(cleaned_req).issubset(set(record.allowed_document_ids))
+                ):
+                    connection.execute("ROLLBACK")
+                    return ("scope_violation", None)
+
+            if record.use_count >= record.max_uses:
+                connection.execute("ROLLBACK")
+                return ("already_used", None)
+
+            cursor = connection.execute(
+                """
+                UPDATE agent_approvals
+                SET use_count = use_count + 1,
+                    last_used_at = ?
+                WHERE id = ?
+                  AND revoked_at IS NULL
+                  AND expires_at_epoch > ?
+                  AND use_count < max_uses
+                """,
+                (used_iso, approval_id, current_epoch),
+            )
+            if cursor.rowcount != 1:
+                connection.execute("ROLLBACK")
+                return ("already_used", None)
+
+            updated_row = connection.execute(
+                "SELECT * FROM agent_approvals WHERE id = ?",
+                (approval_id,),
+            ).fetchone()
+            connection.execute("COMMIT")
+            assert updated_row is not None
+            return ("claimed", self._row_to_agent_approval(updated_row))
+        except Exception:
+            try:
+                connection.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+        finally:
+            connection.close()
+
+    def is_agent_approval_still_valid(
+        self,
+        approval_id: str,
+        *,
+        now_epoch: float | None = None,
+    ) -> bool:
+        """Re-check post-generation that an approval was not revoked or expired."""
+        current_epoch = time.time() if now_epoch is None else float(now_epoch)
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT 1
+                FROM agent_approvals
+                WHERE id = ?
+                  AND revoked_at IS NULL
+                  AND expires_at_epoch > ?
+                """,
+                (approval_id, current_epoch),
+            ).fetchone()
+        return row is not None
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:

@@ -8,7 +8,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import httpx
-import pymupdf
 import pytest
 from fastapi.testclient import TestClient
 from google.genai import errors as genai_errors
@@ -20,6 +19,7 @@ from app.integrations.gemini import embed_query
 from app.main import create_app
 from app.retrieval.schemas import MAX_QUESTION_LENGTH
 from app.storage.database import SQLiteDatabase
+from tests.pdf_test_utils import create_synthetic_pdf
 
 
 def _make_settings(tmp_path, **overrides) -> Settings:
@@ -36,12 +36,7 @@ def _make_settings(tmp_path, **overrides) -> Settings:
 
 
 def _create_pdf(path, pages_text: list[str]) -> None:
-    doc = pymupdf.open()
-    for text in pages_text:
-        page = doc.new_page()
-        page.insert_text((72, 72), text)
-    doc.save(str(path))
-    doc.close()
+    create_synthetic_pdf(path, pages_text)
 
 
 @pytest.fixture

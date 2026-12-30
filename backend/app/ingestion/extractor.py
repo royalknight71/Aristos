@@ -2,7 +2,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-import pymupdf
+from pypdf import PdfReader
+from pypdf.errors import PyPdfError
 
 from app.core.config import Settings, get_settings
 
@@ -28,30 +29,63 @@ class ExtractedDocument:
 
 
 def _validate_pdf(path: Path, settings: Settings) -> None:
-    """Validate a PDF file's header and page count limits."""
+    """Validate a PDF file's header, encryption state, readability, and page count limits."""
     with path.open("rb") as f:
         header = f.read(5)
         if not header.startswith(b"%PDF-"):
             raise ValueError("File does not appear to be a valid PDF")
-    with pymupdf.open(str(path)) as doc:
-        if doc.page_count > settings.pdf_max_pages:
-            raise ValueError(
-                f"PDF exceeds maximum page count of {settings.pdf_max_pages}"
-            )
+
+    try:
+        with path.open("rb") as f:
+            reader = PdfReader(f, strict=False)
+            if reader.is_encrypted:
+                raise ValueError("Encrypted PDFs are not supported")
+            page_count = len(reader.pages)
+    except ValueError:
+        raise
+    except (PyPdfError, OSError, EOFError, IndexError, KeyError, TypeError) as exc:
+        raise ValueError("File does not appear to be a valid PDF") from exc
+
+    if page_count > settings.pdf_max_pages:
+        raise ValueError(
+            f"PDF exceeds maximum page count of {settings.pdf_max_pages}"
+        )
 
 
 def _extract_pdf_pages(path: Path, settings: Settings) -> list[ExtractedPage]:
     """Extract normalized per-page text from a PDF, enforcing elapsed-time and size checks."""
     start = time.monotonic()
     pages: list[ExtractedPage] = []
-    with pymupdf.open(str(path)) as doc:
-        for page_num in range(doc.page_count):
-            # Periodic elapsed-time check between pages (not a hard execution kill).
-            if time.monotonic() - start > settings.pdf_extraction_timeout_seconds:
-                raise ValueError("PDF extraction timed out")
-            page = doc.load_page(page_num)
-            page_text = page.get_text().replace("\r\n", "\n").replace("\r", "\n")
-            pages.append(ExtractedPage(page_number=page_num + 1, text=page_text))
+    running_bytes = 0
+    has_non_empty_page = False
+
+    try:
+        with path.open("rb") as f:
+            reader = PdfReader(f, strict=False)
+            if reader.is_encrypted:
+                raise ValueError("Encrypted PDFs are not supported")
+            if len(reader.pages) > settings.pdf_max_pages:
+                raise ValueError(
+                    f"PDF exceeds maximum page count of {settings.pdf_max_pages}"
+                )
+
+            for page_num, page in enumerate(reader.pages):
+                # Periodic elapsed-time check between pages (not a hard execution kill).
+                if time.monotonic() - start > settings.pdf_extraction_timeout_seconds:
+                    raise ValueError("PDF extraction timed out")
+                raw_text = page.extract_text() or ""
+                page_text = raw_text.replace("\r\n", "\n").replace("\r", "\n")
+                if page_text:
+                    sep_bytes = 2 if has_non_empty_page else 0
+                    running_bytes += sep_bytes + len(page_text.encode("utf-8"))
+                    if running_bytes > settings.max_normalized_text_bytes:
+                        raise ValueError("Extracted text exceeds maximum allowed size")
+                    has_non_empty_page = True
+                pages.append(ExtractedPage(page_number=page_num + 1, text=page_text))
+    except ValueError:
+        raise
+    except (PyPdfError, OSError, EOFError, IndexError, KeyError, TypeError) as exc:
+        raise ValueError("File does not appear to be a valid PDF") from exc
 
     combined_text = "\n\n".join(page.text for page in pages if page.text)
     if len(combined_text.encode("utf-8")) > settings.max_normalized_text_bytes:

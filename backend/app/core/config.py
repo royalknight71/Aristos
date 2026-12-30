@@ -55,6 +55,12 @@ class Settings(BaseSettings):
     generation_temperature: float = 0.1
     generation_thinking_level: str = "low"
 
+    # Explicit Agent Mode settings (Phase 3B; disabled by default)
+    agent_mode: bool = False
+    agent_approval_default_ttl_seconds: int = 300
+    agent_approval_max_ttl_seconds: int = 3600
+    agent_approval_max_uses_limit: int = 10
+
     @field_validator("tokenizer_encoding", mode="before", check_fields=False)
     @classmethod
     def set_default_tokenizer_encoding(cls, v: str | None) -> str:
@@ -135,12 +141,23 @@ class Settings(BaseSettings):
         "retrieval_max_question_length",
         "generation_max_context_tokens",
         "generation_max_output_tokens",
+        "agent_approval_default_ttl_seconds",
+        "agent_approval_max_ttl_seconds",
+        "agent_approval_max_uses_limit",
     )
     @classmethod
     def validate_positive_ints(cls, v: int) -> int:
         if v <= 0:
             raise ValueError("Value must be positive")
         return v
+
+    @model_validator(mode="after")
+    def validate_approval_ttl_bounds(self) -> Settings:
+        if self.agent_approval_default_ttl_seconds > self.agent_approval_max_ttl_seconds:
+            raise ValueError(
+                "agent_approval_default_ttl_seconds cannot exceed agent_approval_max_ttl_seconds"
+            )
+        return self
 
     @model_validator(mode="after")
     def validate_retrieval_top_k_bounds(self) -> Settings:

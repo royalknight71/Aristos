@@ -32,7 +32,7 @@ The browser communicates only with FastAPI. The API owns validation, synchronous
 | API and validation | Python 3.14, FastAPI, Pydantic |
 | Structured application state | SQLite |
 | Original document bytes | Local file storage |
-| Tokenization & extraction | `tiktoken` (`cl100k_base`) & PyMuPDF |
+| Tokenization & extraction | `tiktoken` (`cl100k_base`) & `pypdf` (BSD-3-Clause; migrated from PyMuPDF in Phase 4) |
 | Derived semantic index | Qdrant (`v1.20.0`, `aristos_chunks_gemini_v2`) |
 | Embedding and answer models | Google Gemini Developer API (`google-genai`, `gemini-embedding-2`, `gemini-3.5-flash-lite`) |
 | Local service orchestration | Docker Compose |
@@ -76,7 +76,7 @@ Approved lifecycle: `processing → awaiting_consent → embedding → ready` (o
    - Validates extension (`.pdf`, `.txt`, `.md`) and filename before storage.
    - Streams bytes in 1 MiB chunks up to the 20 MiB upload limit into `upload_dir` under a UUID-derived `storage_key`.
    - Records initial `processing` metadata in SQLite (cleaning up the stored file if DB insert fails).
-   - Extracts normalized text (`extractor.py`): validates `%PDF-` header, 300-page PDF limit, periodic 60-second elapsed-time check between pages, non-empty readable text, 1 MiB UTF-8 normalized byte limit, and 100,000 counted `cl100k_base` token limit (`tokenizer.py`). Structured `ExtractedPage` metadata preserves 1-based PDF page numbers and sets `page_number=None` for TXT/Markdown.
+   - Extracts normalized text (`extractor.py`): validates `%PDF-` header, non-encrypted PDF status, 300-page PDF limit, periodic 60-second elapsed-time check between pages, non-empty readable text, 1 MiB UTF-8 normalized byte limit, and 100,000 counted `cl100k_base` token limit (`tokenizer.py`). Structured `ExtractedPage` metadata preserves 1-based PDF page numbers and sets `page_number=None` for TXT/Markdown.
    - Transitions status to `awaiting_consent` and returns `{"id", "original_filename", "status": "awaiting_consent"}`. On extraction/limit failure, marks `failed` and deletes the unvalidated source file so failed uploads cannot be retried as embeddings.
    - **Privacy boundary:** Uploading a file never sends document bytes or text to Google Gemini.
 
@@ -168,3 +168,12 @@ Under Google Gemini's free tier, submitted document chunks (for embeddings and a
 ## 10. Explicit MVP exclusions
 
 MongoDB, GridFS, Redis, ARQ, managed authentication, multi-workspace support, background workers, multi-provider routing/fallbacks, reranking, SSE streaming, separately deployed microservices, Kubernetes, and advanced observability are outside the MVP. OCR, hybrid retrieval, conversation history, and production hosting are also deferred unless separately approved.
+
+## 11. Agent Mode & Controlled RAG Gateway (Phase 3B)
+
+To support restricted AI agent integration without weakening the standalone workspace, Aristos adds an opt-in **Agent Mode** (`ARISTOS_AGENT_MODE=true`, default `false`):
+
+- **Role & credential separation (`app/core/auth.py`):** When `agent_mode=false`, standalone endpoints work unchanged while `/agent/*` and `/admin/approvals*` fail closed (`403`). When `agent_mode=true`, the server requires distinct `ARISTOS_ADMIN_API_TOKEN` and `ARISTOS_AGENT_API_TOKEN` (`>= 16` chars, non-identical, `503` if misconfigured). `ARISTOS_AGENT_API_TOKEN` can call only `POST /agent/ask` and is rejected (`403`) on `/documents/*`, `/retrieval/*`, `/chat/*`, and `/admin/approvals*`. Browser-originated/proxy headers (`Origin`, `Referer`, `Sec-Fetch-*`, `X-Forwarded-*`) are rejected on `/agent/*` and `/admin/*`, and `frontend/vite.config.ts` blocks `/api/agent` and `/api/admin` forwarding.
+- **Scoped human approval (`agent_approvals` in `app/storage/database.py`, `app/api/routes/admin_approvals.py`, `scripts/manage_approvals.py`):** Human admins issue short-lived approvals bound to `operation="chat_ask"`, exact `bound_question`, explicit `allowed_document_ids`, egress permissions (`share_generated_answer`, `share_source_metadata`, `share_source_excerpts`), expiration, revocation, and `max_uses` (default `1`). Consumption is atomic (`BEGIN IMMEDIATE`) and revalidated post-generation.
+- **Document scope & fail-closed egress (`app/api/routes/agent.py`, `app/policy/egress.py`):** Document scope is enforced pre-retrieval (SQLite), inside Qdrant `query_points` filters, during pre/post-generation SQLite revalidation, and through `apply_agent_egress_policy()`.
+- **Concurrent instance warning & threat-model limit:** Never run a Standalone Mode (`agent_mode=false`) instance and an Agent Mode (`agent_mode=true`) instance concurrently against the same `backend/data/` or Qdrant store. Application-level auth and egress allowlists do not protect against an agent with unrestricted OS filesystem or shell access to local data or `.env` secrets.
