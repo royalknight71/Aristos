@@ -5,9 +5,10 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, status
 from pydantic import BaseModel
 
+from app.core.auth import require_human_or_standalone
 from app.core.config import get_settings
 from app.ingestion.extractor import extract_document
 from app.ingestion.service import ingest_document
@@ -28,7 +29,11 @@ from app.storage.file_store import delete_file, resolve_storage_path
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/documents", tags=["documents"])
+router = APIRouter(
+    prefix="/documents",
+    tags=["documents"],
+    dependencies=[Depends(require_human_or_standalone)],
+)
 
 LEGACY_QDRANT_COLLECTION = "aristos_chunks"
 

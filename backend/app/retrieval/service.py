@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import math
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 from fastapi import HTTPException, status
 from qdrant_client import QdrantClient
@@ -129,6 +129,7 @@ def retrieve_relevant_chunks(
     database: SQLiteDatabase,
     qdrant_client: QdrantClient,
     required_consent_scope: str | None = None,
+    allowed_document_ids: Sequence[str] | None = None,
 ) -> RetrievalSearchResponse:
     """Execute read-only semantic retrieval across eligible indexed documents."""
     active_settings = settings or get_settings()
@@ -166,6 +167,14 @@ def retrieve_relevant_chunks(
             ),
         )
 
+    allowed_doc_set: frozenset[str] | None = None
+    if allowed_document_ids is not None:
+        allowed_doc_set = frozenset(
+            did for did in allowed_document_ids if isinstance(did, str) and did
+        )
+        if not allowed_doc_set:
+            return RetrievalSearchResponse(question=question, results=[], total_results=0)
+
     expected_provider = active_settings.embedding_provider
     expected_identity = active_settings.embedding_identity
 
@@ -175,6 +184,7 @@ def retrieve_relevant_chunks(
             expected_provider=expected_provider,
             expected_embedding_identity=expected_identity,
             required_consent_scope=required_consent_scope,
+            allowed_document_ids=allowed_document_ids,
         )
     except sqlite3.Error as exc:
         logger.exception("Database error while reading eligible chunks")
@@ -208,6 +218,7 @@ def retrieve_relevant_chunks(
             expected_provider=expected_provider,
             expected_embedding_identity=expected_identity,
             required_consent_scope=required_consent_scope,
+            allowed_document_ids=allowed_document_ids,
         )
     except sqlite3.Error as exc:
         logger.exception("Database error while refreshing eligible chunks")
@@ -253,6 +264,7 @@ def retrieve_relevant_chunks(
             expected_provider=expected_provider,
             expected_embedding_identity=expected_identity,
             required_consent_scope=required_consent_scope,
+            allowed_document_ids=allowed_document_ids,
         )
     except sqlite3.Error as exc:
         logger.exception("Database error during final retrieval eligibility check")
@@ -272,6 +284,11 @@ def retrieve_relevant_chunks(
             seen_chunk_ids,
         )
         if chunk is not None:
+            if allowed_doc_set is not None and chunk.document_id not in allowed_doc_set:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Retrieved chunk violated approved document scope",
+                )
             results.append(chunk)
 
     results.sort(key=lambda item: item.score, reverse=True)

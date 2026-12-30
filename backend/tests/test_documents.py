@@ -1,12 +1,12 @@
 from pathlib import Path
 
-import fitz  # PyMuPDF
 import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import get_settings
 from app.main import create_app
 from app.storage.file_store import resolve_storage_path
+from tests.pdf_test_utils import create_synthetic_pdf
 
 
 class _StubQdrantClient:
@@ -16,12 +16,7 @@ class _StubQdrantClient:
 
 # Helper to create a temporary PDF with a given number of pages and optional text per page
 def create_pdf(path: Path, pages: int, text_per_page: str = "Hello") -> None:
-    doc = fitz.open()
-    for _ in range(pages):
-        page = doc.new_page()
-        page.insert_text((72, 72), text_per_page)
-    doc.save(str(path))
-    doc.close()
+    create_synthetic_pdf(path, [text_per_page for _ in range(pages)])
 
 
 @pytest.fixture

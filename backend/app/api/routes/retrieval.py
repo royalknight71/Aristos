@@ -1,13 +1,18 @@
 """HTTP routes for semantic retrieval."""
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 
+from app.core.auth import require_human_or_standalone
 from app.core.config import get_settings
 from app.retrieval.schemas import RetrievalSearchRequest, RetrievalSearchResponse
 from app.retrieval.service import retrieve_relevant_chunks
 from app.storage.database import SQLiteDatabase
 
-router = APIRouter(prefix="/retrieval", tags=["retrieval"])
+router = APIRouter(
+    prefix="/retrieval",
+    tags=["retrieval"],
+    dependencies=[Depends(require_human_or_standalone)],
+)
 
 
 @router.post("/search", response_model=RetrievalSearchResponse)

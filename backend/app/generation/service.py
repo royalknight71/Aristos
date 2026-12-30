@@ -6,6 +6,7 @@ import logging
 import re
 import sqlite3
 import uuid
+from collections.abc import Sequence
 
 from fastapi import HTTPException, status
 from pydantic import ValidationError
@@ -62,6 +63,8 @@ def _revalidate_chunks_against_sqlite(
     database: SQLiteDatabase,
     chunks: list[RetrievedChunk],
     settings: Settings,
+    *,
+    allowed_document_ids: Sequence[str] | None = None,
 ) -> dict[str, IndexedChunkMetadata]:
     if not chunks:
         return {}
@@ -72,6 +75,7 @@ def _revalidate_chunks_against_sqlite(
             expected_provider=settings.embedding_provider,
             expected_embedding_identity=settings.embedding_identity,
             required_consent_scope=CONSENT_SCOPE_EMBEDDING_AND_GENERATION,
+            allowed_document_ids=allowed_document_ids,
         )
     except sqlite3.Error as exc:
         logger.exception("Database error while revalidating evidence eligibility")
@@ -223,9 +227,18 @@ def answer_question(
     settings: Settings | None = None,
     database: SQLiteDatabase,
     qdrant_client: QdrantClient,
+    allowed_document_ids: Sequence[str] | None = None,
 ) -> ChatAskResponse:
     """Execute retrieval-grounded answer generation with strict citation validation."""
     active_settings = settings or get_settings()
+
+    allowed_doc_set: frozenset[str] | None = None
+    if allowed_document_ids is not None:
+        allowed_doc_set = frozenset(
+            did for did in allowed_document_ids if isinstance(did, str) and did
+        )
+        if not allowed_doc_set:
+            return _insufficient_response(request_payload.question.strip())
 
     # 1. Reuse Day 4 semantic retrieval directly, requiring generation-inclusive consent.
     retrieval_response = retrieve_relevant_chunks(
@@ -234,6 +247,7 @@ def answer_question(
         database=database,
         qdrant_client=qdrant_client,
         required_consent_scope=CONSENT_SCOPE_EMBEDDING_AND_GENERATION,
+        allowed_document_ids=allowed_document_ids,
     )
     question = retrieval_response.question
     if not retrieval_response.results:
@@ -252,7 +266,10 @@ def answer_question(
     # 3. Revalidate selected evidence in SQLite immediately before calling Gemini.
     selected_chunks = [item.chunk for item in prompt_bundle.selected_evidence]
     pre_verified = _revalidate_chunks_against_sqlite(
-        database, selected_chunks, active_settings
+        database,
+        selected_chunks,
+        active_settings,
+        allowed_document_ids=allowed_document_ids,
     )
     valid_chunks = [c for c in selected_chunks if c.chunk_id in pre_verified]
     if not valid_chunks:
@@ -287,7 +304,10 @@ def answer_question(
     # 6. Post-generation authoritative revalidation: fail closed if ANY supplied source changed.
     supplied_chunks = [item.chunk for item in prompt_bundle.selected_evidence]
     post_verified = _revalidate_chunks_against_sqlite(
-        database, supplied_chunks, active_settings
+        database,
+        supplied_chunks,
+        active_settings,
+        allowed_document_ids=allowed_document_ids,
     )
     missing_supplied = [
         chunk for chunk in supplied_chunks if chunk.chunk_id not in post_verified
@@ -305,6 +325,8 @@ def answer_question(
     for sid in cited_source_ids:
         chunk = prompt_bundle.source_map[sid]
         meta = post_verified[chunk.chunk_id]
+        if allowed_doc_set is not None and meta.document_id not in allowed_doc_set:
+            return _insufficient_response(question)
         citations.append(
             Citation(
                 source_id=sid,

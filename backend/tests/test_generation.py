@@ -13,7 +13,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import httpx
-import pymupdf
 import pytest
 from fastapi import HTTPException, status
 from fastapi.testclient import TestClient
@@ -34,6 +33,7 @@ from app.storage.database import (
     CONSENT_SCOPE_EMBEDDING_AND_GENERATION,
     SQLiteDatabase,
 )
+from tests.pdf_test_utils import create_synthetic_pdf
 
 
 def _make_settings(tmp_path, **overrides) -> Settings:
@@ -50,12 +50,7 @@ def _make_settings(tmp_path, **overrides) -> Settings:
 
 
 def _create_pdf(path, pages_text: list[str]) -> None:
-    doc = pymupdf.open()
-    for text in pages_text:
-        page = doc.new_page()
-        page.insert_text((72, 72), text)
-    doc.save(str(path))
-    doc.close()
+    create_synthetic_pdf(path, pages_text)
 
 
 def _mock_generation_response(

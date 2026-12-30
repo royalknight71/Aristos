@@ -1,7 +1,6 @@
 import itertools
 from pathlib import Path
 
-import pymupdf
 import pytest
 
 from app.ingestion.extractor import extract_document
@@ -11,15 +10,11 @@ from app.ingestion.tokenizer import (
     split_with_page_refs,
     validate_token_limit,
 )
+from tests.pdf_test_utils import create_synthetic_pdf
 
 
 def _create_multipage_pdf(path: Path, page_texts: list[str]) -> None:
-    doc = pymupdf.open()
-    for text in page_texts:
-        page = doc.new_page()
-        page.insert_text((72, 72), text)
-    doc.save(str(path))
-    doc.close()
+    create_synthetic_pdf(path, page_texts)
 
 
 def test_empty_and_whitespace_input() -> None:

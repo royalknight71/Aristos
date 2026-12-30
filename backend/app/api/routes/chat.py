@@ -1,13 +1,18 @@
 """HTTP routes for grounded question answering."""
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 
+from app.core.auth import require_human_or_standalone
 from app.core.config import get_settings
 from app.generation.schemas import ChatAskRequest, ChatAskResponse
 from app.generation.service import answer_question
 from app.storage.database import SQLiteDatabase
 
-router = APIRouter(prefix="/chat", tags=["chat"])
+router = APIRouter(
+    prefix="/chat",
+    tags=["chat"],
+    dependencies=[Depends(require_human_or_standalone)],
+)
 
 
 @router.post("/ask", response_model=ChatAskResponse)
