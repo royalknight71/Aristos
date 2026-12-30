@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import App from '../App'
 import type { DocumentItem } from '../types/aristos'
 import { ConsentDialog } from './ConsentDialog'
+import { StatusIndicator } from './StatusIndicator'
 import { UploadDialog } from './UploadDialog'
 
 function makeDocument(overrides: Partial<DocumentItem> = {}): DocumentItem {
@@ -227,5 +228,70 @@ describe('UploadDialog and ConsentDialog', () => {
     expect(
       fetchSpy.mock.calls.some(([url]) => String(url).includes('/consent')),
     ).toBe(false)
+  })
+
+  it('enforces pointer and not-allowed cursor classes consistently across interactive and loading states', () => {
+    const doc = makeDocument()
+    const { rerender } = render(
+      <ConsentDialog
+        document={doc}
+        isSubmitting={false}
+        consentError={null}
+        onClose={vi.fn()}
+        onApprove={vi.fn()}
+        onDecline={vi.fn()}
+      />,
+    )
+
+    const checkbox = screen.getByRole('checkbox')
+    const consentLabel = checkbox.closest('label')
+    expect(consentLabel).toHaveClass('cursor-pointer')
+    expect(consentLabel).not.toHaveClass('cursor-not-allowed')
+    expect(checkbox).toHaveClass('cursor-pointer', 'disabled:cursor-not-allowed')
+
+    rerender(
+      <ConsentDialog
+        document={doc}
+        isSubmitting
+        consentError={null}
+        onClose={vi.fn()}
+        onApprove={vi.fn()}
+        onDecline={vi.fn()}
+      />,
+    )
+    expect(checkbox.closest('label')).toHaveClass('cursor-not-allowed')
+    expect(screen.getByRole('button', { name: /close consent dialog/i })).toBeDisabled()
+
+    render(
+      <UploadDialog
+        open
+        isUploading
+        uploadError={null}
+        onClose={vi.fn()}
+        onUploadFile={vi.fn()}
+      />,
+    )
+    const fileInput = screen.getByLabelText(/select file/i)
+    expect(fileInput).toBeDisabled()
+    expect(fileInput).toHaveClass(
+      'cursor-pointer',
+      'file:cursor-pointer',
+      'disabled:cursor-not-allowed',
+      'disabled:file:cursor-not-allowed',
+    )
+
+    render(
+      <StatusIndicator
+        backendHealth="connected"
+        qdrantHealth="connected"
+        isRefreshing
+        onRefresh={vi.fn()}
+      />,
+    )
+    const refreshBtn = screen.getByRole('button', {
+      name: /refresh connection and document status/i,
+    })
+    expect(refreshBtn).toBeDisabled()
+    expect(refreshBtn).toHaveClass('disabled:cursor-not-allowed')
   })
 })

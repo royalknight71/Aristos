@@ -221,7 +221,7 @@ export function UploadDialog({
               accept=".pdf,.txt,.md"
               disabled={isUploading}
               onChange={handleFileChange}
-              className="mt-3 block w-full cursor-pointer rounded-xl border border-[#F2F3EB]/12 bg-[#111312] px-3 py-2.5 text-xs text-[#F2F3EB] file:mr-3 file:cursor-pointer file:rounded-lg file:border-0 file:bg-[#BDE8CF] file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-[#111312] disabled:cursor-not-allowed disabled:opacity-60"
+              className="mt-3 block w-full cursor-pointer rounded-xl border border-[#F2F3EB]/12 bg-[#111312] px-3 py-2.5 text-xs text-[#F2F3EB] file:mr-3 file:cursor-pointer file:rounded-lg file:border-0 file:bg-[#BDE8CF] file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-[#111312] disabled:cursor-not-allowed disabled:opacity-60 disabled:file:cursor-not-allowed"
             />
           </div>
 
