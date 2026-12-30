@@ -147,7 +147,7 @@ export function StatusIndicator({
           disabled={isRefreshing}
           aria-label="Refresh connection and document status"
           title="Refresh connection and document status"
-          className="grid size-7 shrink-0 place-items-center rounded-lg text-[#96A29A] transition-colors hover:bg-[#212622] hover:text-[#F2F3EB] disabled:opacity-45"
+          className="grid size-7 shrink-0 place-items-center rounded-lg text-[#96A29A] transition-colors hover:bg-[#212622] hover:text-[#F2F3EB] disabled:cursor-not-allowed disabled:opacity-45"
         >
           <svg
             aria-hidden="true"

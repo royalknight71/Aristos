@@ -155,7 +155,11 @@ export function ConsentDialog({
 
             <label
               htmlFor={checkboxId}
-              className="flex cursor-pointer items-start gap-3 rounded-xl border border-[#F2F3EB]/12 bg-[#171918]/80 p-3.5 text-xs text-[#F2F3EB] transition-colors hover:border-[#BDE8CF]/35"
+              className={`flex items-start gap-3 rounded-xl border border-[#F2F3EB]/12 bg-[#171918]/80 p-3.5 text-xs text-[#F2F3EB] transition-colors ${
+                isSubmitting
+                  ? 'cursor-not-allowed'
+                  : 'cursor-pointer hover:border-[#BDE8CF]/35'
+              }`}
             >
               <input
                 ref={checkboxRef}

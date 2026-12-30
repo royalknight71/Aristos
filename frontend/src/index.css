@@ -36,6 +36,33 @@ body {
   color: var(--aristos-text-primary);
 }
 
+/* Consistent pointer/disabled cursors across interactive controls without affecting text inputs */
+@layer base {
+  :where(
+    a:any-link,
+    button,
+    select,
+    summary,
+    [role='button'],
+    input:is([type='button'], [type='submit'], [type='reset'], [type='checkbox'], [type='radio'], [type='file'])
+  ):not(:disabled, [aria-disabled='true']) {
+    cursor: pointer;
+  }
+
+  input[type='file']:not(:disabled)::file-selector-button {
+    cursor: pointer;
+  }
+
+  :where(button, select, input, textarea, [role='button']):where(
+    :disabled,
+    [aria-disabled='true']
+  ),
+  input[type='file']:disabled::file-selector-button,
+  label:has(> :disabled) {
+    cursor: not-allowed;
+  }
+}
+
 /* Accessible high-contrast focus ring for keyboard navigation */
 :where(a:any-link, button, input, textarea, select, summary, [tabindex]):focus-visible {
   outline: 2px solid var(--aristos-accent);
