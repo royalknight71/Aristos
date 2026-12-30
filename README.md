@@ -8,6 +8,7 @@
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white)
 ![Qdrant](https://img.shields.io/badge/Qdrant-v1.20.0-DC244C)
 ![Gemini](https://img.shields.io/badge/Google_Gemini-Developer_API-4285F4?logo=google&logoColor=white)
+[![Agensi Marketplace](https://img.shields.io/badge/Agensi-Agent_Skill-0F766E)](https://www.agensi.io/skills/aristos-privacy-first-document-q-a)
 
 Engineering teams store critical operational knowledge across scattered PDFs, Markdown runbooks, and text specifications. Generic LLM chats either hallucinate unverified claims or silently transmit local files to external providers. **Aristos** is a single-user, local-first Retrieval-Augmented Generation (RAG) workspace that validates and stores documents locally, requires explicit per-document consent before any external AI processing, retrieves eligible passages from Qdrant, and returns grounded answers with backend-validated citations—or abstains when evidence is insufficient.
 
@@ -307,6 +308,20 @@ Aristos/
 - **Structural Citation Checking:** Citation validation guarantees source/chunk/excerpt integrity and tag resolution, not formal semantic entailment.
 - **Pre-Existing Dev DB Legacy Record:** An existing local `backend/data/aristos.db` legacy orphan consent record blocks automatic `consents` foreign-key migration when present without resetting local user data.
 - **Future Improvements:** Manual responsive/deletion browser sign-off (Phase 7C), dynamic alignment of schema bounds (`top_k`, question length) with `Settings`, and optional multi-run benchmark aggregation.
+
+---
+
+## Aristos Agent Skill
+
+Aristos is also published on the Agensi marketplace as an optional commercial skill: **[Aristos — Privacy-First Document Q&A on Agensi](https://www.agensi.io/skills/aristos-privacy-first-document-q-a)**.
+
+- **Free Aristos Community Edition (MIT License):** This public repository contains the complete, standalone local-first RAG workspace (React frontend, FastAPI backend, Qdrant retrieval, explicit per-document Gemini consent gate, citation validation, and opt-in Agent Mode API endpoints). It is free to install and use under the MIT License and requires no commercial package. External API usage may incur costs.
+- **Optional Commercial Agent Skill (Agensi):** Sold and distributed separately on Agensi, the commercial skill provides a **bundled local setup** and agent workflow package for connecting compatible Agensi skill environments to your self-hosted Aristos backend. It supports **approval-controlled document Q&A** (human-issued scoped approvals via `/admin/approvals` and `/agent/ask`) and **grounded answers with citations** (or `insufficient_evidence` abstention); Agent Mode uses scoped credentials and does not bypass document consent or require sharing administrative credentials or Gemini API keys with the agent.
+
+> [!NOTE]
+> The commercial Aristos Agent Skill is **strictly optional** and is **not required** to install, run, or use Aristos Community Edition. Document uploads, Gemini processing consent, and Agent Mode approvals remain explicitly human-controlled.
+
+---
 
 ## License
 
